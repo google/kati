@@ -471,7 +471,7 @@ class NinjaGenerator {
       if (node->is_restat) {
         out << " restat = 1\n";
       }
-      if (g_flags.emit_sandbox_disabled) {
+      if (g_flags.emit_sandbox_disabled && !node->is_sandboxed) {
         out << " sandbox_disabled = true\n";
       }
     }

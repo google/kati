@@ -33,7 +33,7 @@ class Frame;
 typedef std::pair<Symbol, struct DepNode*> NamedDepNode;
 
 struct DepNode {
-  DepNode(Symbol output, bool is_phony, bool is_restat);
+  DepNode(Symbol output, bool is_phony, bool is_restat, bool is_sandboxed);
   std::string DebugString();
 
   Symbol output;
@@ -45,6 +45,7 @@ struct DepNode {
   bool is_default_target;
   bool is_phony;
   bool is_restat;
+  bool is_sandboxed;
   std::vector<Symbol> implicit_outputs;
   std::vector<Symbol> actual_inputs;
   std::vector<Symbol> actual_order_only_inputs;
