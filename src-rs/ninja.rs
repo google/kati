@@ -517,7 +517,7 @@ impl<'a> NinjaGenerator<'a> {
             if node.is_restat {
                 writeln!(out, " restat = 1")?;
             }
-            if FLAGS.emit_sandbox_disabled {
+            if FLAGS.emit_sandbox_disabled && !node.is_sandboxed {
                 writeln!(out, " sandbox_disabled = true")?;
             }
         }

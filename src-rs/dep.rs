@@ -50,6 +50,7 @@ pub struct DepNode {
     pub is_default_target: bool,
     pub is_phony: bool,
     pub is_restat: bool,
+    pub is_sandboxed: bool,
     pub implicit_outputs: Vec<Symbol>,
     pub actual_inputs: Vec<Symbol>,
     pub actual_order_only_inputs: Vec<Symbol>,
@@ -63,7 +64,12 @@ pub struct DepNode {
 }
 
 impl DepNode {
-    fn new(output: Symbol, is_phony: bool, is_restat: bool) -> Arc<Mutex<Self>> {
+    fn new(
+        output: Symbol,
+        is_phony: bool,
+        is_restat: bool,
+        is_sandboxed: bool,
+    ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             output,
             cmds: Vec::new(),
@@ -74,6 +80,7 @@ impl DepNode {
             is_default_target: false,
             is_phony,
             is_restat,
+            is_sandboxed,
             implicit_outputs: Vec::new(),
             actual_inputs: Vec::new(),
             actual_order_only_inputs: Vec::new(),
@@ -391,6 +398,7 @@ struct DepBuilder<'a> {
     done: FxHashMap<Symbol, Arc<Mutex<DepNode>>>,
     phony: FxHashSet<Symbol>,
     restat: FxHashSet<Symbol>,
+    sandboxed: FxHashSet<Symbol>,
     depfile_var_name: Symbol,
     implicit_outputs_var_name: Symbol,
     ninja_pool_var_name: Symbol,
@@ -421,6 +429,7 @@ impl<'a> DepBuilder<'a> {
             done: FxHashMap::default(),
             phony: FxHashSet::default(),
             restat: FxHashSet::default(),
+            sandboxed: FxHashSet::default(),
             depfile_var_name: intern(".KATI_DEPFILE"),
             implicit_outputs_var_name: intern(".KATI_IMPLICIT_OUTPUTS"),
             ninja_pool_var_name: intern(".KATI_NINJA_POOL"),
@@ -449,6 +458,11 @@ impl<'a> DepBuilder<'a> {
         if let Some((targets, _)) = self.get_rule_inputs(intern(".KATI_RESTAT")) {
             for t in targets {
                 self.restat.insert(t);
+            }
+        }
+        if let Some((targets, _)) = self.get_rule_inputs(intern(".KATI_SANDBOXED")) {
+            for t in targets {
+                self.sandboxed.insert(t);
             }
         }
         if let Some((targets, loc)) = self.get_rule_inputs(intern(".SUFFIXES")) {
@@ -888,6 +902,7 @@ impl<'a> DepBuilder<'a> {
             output,
             self.phony.contains(&output),
             self.restat.contains(&output),
+            self.sandboxed.contains(&output),
         );
         self.done.insert(output, n.clone());
 

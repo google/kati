@@ -267,12 +267,13 @@ struct RuleMerger {
 
 }  // namespace
 
-DepNode::DepNode(Symbol o, bool p, bool r)
+DepNode::DepNode(Symbol o, bool p, bool r, bool s)
     : output(o),
       has_rule(false),
       is_default_target(false),
       is_phony(p),
       is_restat(r),
+      is_sandboxed(s),
       rule_vars(NULL),
       depfile_var(NULL),
       ninja_pool_var(NULL),
@@ -313,6 +314,10 @@ class DepBuilder {
     if (GetRuleInputs(Intern(".KATI_RESTAT"), &targets, &loc)) {
       for (Symbol t : targets)
         restat_.insert(t);
+    }
+    if (GetRuleInputs(Intern(".KATI_SANDBOXED"), &targets, &loc)) {
+      for (Symbol t : targets)
+        sandboxed_.insert(t);
     }
     if (GetRuleInputs(Intern(".SUFFIXES"), &targets, &loc)) {
       if (targets.empty()) {
@@ -655,7 +660,8 @@ class DepBuilder {
 
     DepNode* n = g_dep_node_pool
                      .emplace_back(std::make_unique<DepNode>(
-                         output, phony_.exists(output), restat_.exists(output)))
+                         output, phony_.exists(output), restat_.exists(output),
+                         sandboxed_.exists(output)))
                      .get();
 
     done_[output] = n;
@@ -911,6 +917,7 @@ class DepBuilder {
   std::unordered_map<Symbol, DepNode*> done_;
   SymbolSet phony_;
   SymbolSet restat_;
+  SymbolSet sandboxed_;
   Symbol depfile_var_name_;
   Symbol implicit_outputs_var_name_;
   Symbol ninja_pool_var_name_;
