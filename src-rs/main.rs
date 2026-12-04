@@ -34,7 +34,6 @@ use bytes::{BufMut, Bytes, BytesMut};
 use gperftools::{HEAP_PROFILER, PROFILER};
 
 use kati::dep::{NamedDepNode, make_dep};
-use kati::fileutil::clear_glob_cache;
 use kati::log;
 use kati::ninja::generate_ninja;
 use kati::regen::needs_regen;
@@ -127,7 +126,7 @@ fn run(
 
     if FLAGS.generate_ninja && (FLAGS.regen || FLAGS.dump_kati_stamp) {
         let _tr = ScopedTimeReporter::new("regen_check_time");
-        if !needs_regen(start_time, &orig_args) {
+        if !needs_regen(start_time, &orig_args, ctx) {
             eprintln!("No need to regenerate ninja file");
             return Ok(0);
         }
@@ -135,7 +134,7 @@ fn run(
             println!("Need to regenerate ninja file");
             return Ok(0);
         }
-        clear_glob_cache();
+        ctx.glob_cache.clear();
     }
 
     let mut ev = Evaluator::new();
