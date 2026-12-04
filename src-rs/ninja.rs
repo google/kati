@@ -801,8 +801,9 @@ impl<'a> NinjaGenerator<'a> {
                 dump_string(&mut out, value.as_bytes())?;
             }
 
-            let globs = crate::fileutil::GLOB_CACHE.lock();
-            let globs: Vec<(&Bytes, &crate::fileutil::GlobResults)> = globs
+            let globs: Vec<(&Bytes, &crate::fileutil::GlobResults)> = self
+                .ctx
+                .glob_cache
                 .iter()
                 .filter_map(|(key, files)| {
                     if files.is_err() {

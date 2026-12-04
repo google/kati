@@ -900,7 +900,7 @@ impl Evaluator {
         let pats = stmt.expr.eval_to_buf(self, ctx)?;
         for pat in word_scanner(&pats) {
             let pat = pats.slice_ref(pat);
-            let files = crate::fileutil::glob(pat.clone());
+            let files = crate::fileutil::glob(pat.clone(), &mut ctx.glob_cache);
 
             if stmt.should_exist {
                 match files.as_ref() {

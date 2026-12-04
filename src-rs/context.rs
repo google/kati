@@ -17,6 +17,7 @@ limitations under the License.
 use fxhash::FxHashMap;
 
 use crate::{
+    fileutil::GlobCache,
     func::{FUNC_INFO, FuncInfo},
     symtab::Symtab,
 };
@@ -27,6 +28,7 @@ use crate::{
 pub struct Context {
     pub symtab: Symtab,
     func_info_map: FxHashMap<&'static [u8], &'static FuncInfo>,
+    pub glob_cache: GlobCache,
 }
 
 // This default impl is just because clippy will complain
@@ -42,6 +44,7 @@ impl Context {
         Self {
             symtab: Symtab::new(),
             func_info_map: FUNC_INFO.iter().map(|f| (f.name, f)).collect(),
+            glob_cache: GlobCache::default(),
         }
     }
     pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {

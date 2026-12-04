@@ -533,7 +533,7 @@ fn wildcard_func(
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&pat) {
         let tok = pat.slice_ref(tok);
-        let files = crate::fileutil::glob(tok);
+        let files = crate::fileutil::glob(tok, &mut ctx.glob_cache);
         if let Ok(files) = files.as_ref() {
             for f in files {
                 ww.write(f);

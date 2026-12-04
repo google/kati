@@ -20,7 +20,7 @@ use std::{
     ffi::{CStr, CString, OsStr},
     process::{Command, ExitStatus},
     slice,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -28,7 +28,6 @@ use anyhow::Result;
 use bytes::{BufMut, Bytes, BytesMut};
 use fxhash::FxHashMap;
 use memchr::memchr2;
-use parking_lot::Mutex;
 
 use crate::log;
 
@@ -110,27 +109,28 @@ pub fn run_command(
 }
 
 pub type GlobResults = Arc<Result<Vec<Bytes>, std::io::Error>>;
+pub type GlobCache = FxHashMap<Bytes, GlobResults>;
 
-pub static GLOB_CACHE: LazyLock<Mutex<FxHashMap<Bytes, GlobResults>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
-
-pub fn glob(pat: Bytes) -> GlobResults {
-    let mut cache = GLOB_CACHE.lock();
-    if let Some(entry) = cache.get(&pat) {
-        return entry.clone();
+pub fn glob(pat: Bytes, cache: &mut GlobCache) -> GlobResults {
+    match cache.entry(pat.clone()) {
+        std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            let glob = Arc::new(
+                if pat.contains(&b'?')
+                    || pat.contains(&b'*')
+                    || pat.contains(&b'[')
+                    || pat.contains(&b'\\')
+                {
+                    libc_glob(&pat)
+                } else if let Err(err) = std::fs::metadata(<OsStr as OsStrExt>::from_bytes(&pat)) {
+                    Err(err)
+                } else {
+                    Ok(vec![pat.clone()])
+                },
+            );
+            e.insert(glob).clone()
+        }
     }
-    let glob = Arc::new(
-        if pat.contains(&b'?') || pat.contains(&b'*') || pat.contains(&b'[') || pat.contains(&b'\\')
-        {
-            libc_glob(&pat)
-        } else if let Err(err) = std::fs::metadata(<OsStr as OsStrExt>::from_bytes(&pat)) {
-            Err(err)
-        } else {
-            Ok(vec![pat.clone()])
-        },
-    );
-    cache.insert(pat, glob.clone());
-    glob
 }
 
 // Use libc glob over the `glob` crate, to maintain compatibility.
@@ -178,8 +178,4 @@ pub fn fnmatch(pattern: &CString, string: &[u8], flags: i32) -> bool {
     // SAFETY: This is a relatively simple C func, both CStrings are inputs
     // and only need to last through the function call.
     unsafe { libc::fnmatch(pattern.as_ptr(), string.as_ptr(), flags) == 0 }
-}
-
-pub fn clear_glob_cache() {
-    GLOB_CACHE.lock().clear();
 }
