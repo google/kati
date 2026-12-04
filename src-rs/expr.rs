@@ -30,16 +30,16 @@ use crate::symtab::{Symbol, Symtab};
 use crate::{error_loc, kati_warn_loc, log};
 
 pub trait Evaluable {
-    fn eval(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()>;
+    fn eval(&self, ctx: &mut Context, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()>;
 
-    fn eval_to_buf_mut(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<BytesMut> {
+    fn eval_to_buf_mut(&self, ctx: &mut Context, ev: &mut Evaluator) -> Result<BytesMut> {
         let mut out = BytesMut::new();
-        self.eval(ev, ctx, &mut out)?;
+        self.eval(ctx, ev, &mut out)?;
         Ok(out)
     }
 
-    fn eval_to_buf(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<Bytes> {
-        Ok(self.eval_to_buf_mut(ev, ctx)?.freeze())
+    fn eval_to_buf(&self, ctx: &mut Context, ev: &mut Evaluator) -> Result<Bytes> {
+        Ok(self.eval_to_buf_mut(ctx, ev)?.freeze())
     }
 
     // Whether this Evaluable is either knowably a function (e.g. one of the
@@ -83,17 +83,17 @@ pub enum Value {
 }
 
 impl Evaluable for Value {
-    fn eval(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()> {
+    fn eval(&self, ctx: &mut Context, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
         match self {
             Value::Literal(_, lit) => out.put_slice(lit),
             Value::List(_, vec) => {
                 for v in vec {
-                    v.eval(ev, ctx, out)?;
+                    v.eval(ctx, ev, out)?;
                 }
             }
             Value::SymRef(_, sym) => {
                 let sym = *sym;
-                if let Some(v) = ev.lookup_var(sym, ctx)? {
+                if let Some(v) = ev.lookup_var(ctx, sym)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -102,7 +102,7 @@ impl Evaluable for Value {
                     } else {
                         ev.check_and_mark_var_for_eval(sym, &v, &ctx.symtab)?;
                         v.used(ev, &ctx.symtab, &sym)?;
-                        v.eval(ev, ctx, out)?;
+                        v.eval(ctx, ev, out)?;
                         v.check_current_referencing_file(&ev.loc, &ctx.symtab, sym)?;
                         ev.var_eval_complete(sym);
                     }
@@ -110,10 +110,10 @@ impl Evaluable for Value {
             }
             Value::VarRef(_, var) => {
                 ev.eval_depth += 1;
-                let name = var.eval_to_buf(ev, ctx)?;
+                let name = var.eval_to_buf(ctx, ev)?;
                 ev.eval_depth -= 1;
                 let sym = ctx.symtab.intern(name);
-                if let Some(v) = ev.lookup_var(sym, ctx)? {
+                if let Some(v) = ev.lookup_var(ctx, sym)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -122,7 +122,7 @@ impl Evaluable for Value {
                     } else {
                         ev.check_and_mark_var_for_eval(sym, &v, &ctx.symtab)?;
                         v.used(ev, &ctx.symtab, &sym)?;
-                        v.eval(ev, ctx, out)?;
+                        v.eval(ctx, ev, out)?;
                         v.check_current_referencing_file(&ev.loc, &ctx.symtab, sym)?;
                         ev.var_eval_complete(sym);
                     }
@@ -135,16 +135,16 @@ impl Evaluable for Value {
                 subst,
             } => {
                 ev.eval_depth += 1;
-                let name = name.eval_to_buf(ev, ctx)?;
+                let name = name.eval_to_buf(ctx, ev)?;
                 let sym = ctx.symtab.intern(name);
-                let v = ev.lookup_var(sym, ctx)?;
-                let pat_str = pat.eval_to_buf(ev, ctx)?;
-                let subst = subst.eval_to_buf(ev, ctx)?;
+                let v = ev.lookup_var(ctx, sym)?;
+                let pat_str = pat.eval_to_buf(ctx, ev)?;
+                let subst = subst.eval_to_buf(ctx, ev)?;
                 ev.eval_depth -= 1;
                 if let Some(v) = v {
                     let v = v.read();
                     v.used(ev, &ctx.symtab, &sym)?;
-                    let value = v.eval_to_buf(ev, ctx)?;
+                    let value = v.eval_to_buf(ctx, ev)?;
                     let mut ww = WordWriter::new(out);
                     let pat = Pattern::new(pat_str);
                     for tok in word_scanner(&value) {
@@ -161,7 +161,7 @@ impl Evaluable for Value {
                     args
                 );
                 ev.eval_depth += 1;
-                (fi.func)(args, ev, ctx, out)?;
+                (fi.func)(ctx, args, ev, out)?;
                 ev.eval_depth -= 1;
             }
         }
@@ -169,12 +169,12 @@ impl Evaluable for Value {
     }
 
     #[inline]
-    fn eval_to_buf(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<Bytes> {
+    fn eval_to_buf(&self, ctx: &mut Context, ev: &mut Evaluator) -> Result<Bytes> {
         match self {
             Value::Literal(_, lit) => Ok(lit.clone()),
             Value::SymRef(_, sym) => {
                 let sym = *sym;
-                if let Some(v) = ev.lookup_var(sym, ctx)? {
+                if let Some(v) = ev.lookup_var(ctx, sym)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -185,7 +185,7 @@ impl Evaluable for Value {
                     ev.check_and_mark_var_for_eval(sym, &v, &ctx.symtab)?;
                     v.used(ev, &ctx.symtab, &sym)?;
                     let mut out = BytesMut::new();
-                    v.eval(ev, ctx, &mut out)?;
+                    v.eval(ctx, ev, &mut out)?;
                     v.check_current_referencing_file(&ev.loc, &ctx.symtab, sym)?;
                     ev.var_eval_complete(sym);
                     return Ok(out.freeze());
@@ -194,10 +194,10 @@ impl Evaluable for Value {
             }
             Value::VarRef(_, var) => {
                 ev.eval_depth += 1;
-                let name = var.eval_to_buf(ev, ctx)?;
+                let name = var.eval_to_buf(ctx, ev)?;
                 ev.eval_depth -= 1;
                 let sym = ctx.symtab.intern(name);
-                if let Some(v) = ev.lookup_var(sym, ctx)? {
+                if let Some(v) = ev.lookup_var(ctx, sym)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -208,14 +208,14 @@ impl Evaluable for Value {
                     ev.check_and_mark_var_for_eval(sym, &v, &ctx.symtab)?;
                     v.used(ev, &ctx.symtab, &sym)?;
                     let mut out = BytesMut::new();
-                    v.eval(ev, ctx, &mut out)?;
+                    v.eval(ctx, ev, &mut out)?;
                     v.check_current_referencing_file(&ev.loc, &ctx.symtab, sym)?;
                     ev.var_eval_complete(sym);
                     return Ok(out.freeze());
                 }
                 Ok(Bytes::new())
             }
-            _ => Ok(self.eval_to_buf_mut(ev, ctx)?.freeze()),
+            _ => Ok(self.eval_to_buf_mut(ctx, ev)?.freeze()),
         }
     }
 
@@ -290,12 +290,12 @@ fn skip_spaces(loc: &mut Loc, s: &[u8], terms: &[u8]) -> usize {
 }
 
 fn parse_func(
+    ctx: &mut Context,
     loc: &mut Loc,
     fi: &FuncInfo,
     s: Bytes,
     mut i: usize,
     mut terms: Vec<u8>,
-    ctx: &mut Context,
 ) -> Result<(usize, Vec<Arc<Value>>)> {
     let start_loc = *loc;
     terms.truncate(2);
@@ -333,12 +333,12 @@ fn parse_func(
 
         let trim_right_space = fi.trim_space || (nargs == 1 && fi.trim_right_space_1st);
         let (n, val) = parse_expr_impl(
+            ctx,
             loc,
             s.slice(i..),
             Some(&terms),
             ParseExprOpt::Func,
             trim_right_space,
-            ctx,
         )?;
         // TODO: concatLine???
         args.push(val);
@@ -377,10 +377,10 @@ fn parse_func(
 }
 
 fn parse_dollar(
+    ctx: &mut Context,
     loc: &mut Loc,
     s: Bytes,
     end_paren: bool,
-    ctx: &mut Context,
 ) -> Result<(usize, Arc<Value>)> {
     assert!(s.len() >= 2);
     assert!(s.starts_with(b"$"));
@@ -399,12 +399,12 @@ fn parse_dollar(
     let mut i = 2;
     loop {
         let (n, vname) = parse_expr_impl(
+            ctx,
             loc,
             s.slice(i..),
             Some(&terms),
             ParseExprOpt::Normal,
             false,
-            ctx,
         )?;
         i += n;
 
@@ -432,7 +432,7 @@ fn parse_dollar(
             // ${func ...}
             if let Value::Literal(_, lit) = &*vname {
                 if let Some(fi) = ctx.get_func_info(lit) {
-                    let (idx, args) = parse_func(loc, fi, s, i + 1, terms, ctx)?;
+                    let (idx, args) = parse_func(ctx, loc, fi, s, i + 1, terms)?;
                     return Ok((
                         idx,
                         Arc::new(Value::Func {
@@ -463,12 +463,12 @@ fn parse_dollar(
             terms.truncate(2);
             terms[1] = b'=';
             let (n, pat) = parse_expr_impl(
+                ctx,
                 loc,
                 s.slice(i + 1..),
                 Some(&terms),
                 ParseExprOpt::Normal,
                 false,
-                ctx,
             )?;
             i += 1 + n;
             if s.get(i) == Some(&cp) {
@@ -490,12 +490,12 @@ fn parse_dollar(
 
             terms.truncate(1);
             let (n, subst) = parse_expr_impl(
+                ctx,
                 loc,
                 s.slice(i + 1..),
                 Some(&terms),
                 ParseExprOpt::Normal,
                 false,
-                ctx,
             )?;
             i += 1 + n;
             return Ok((
@@ -536,17 +536,18 @@ fn parse_dollar(
 }
 
 pub fn parse_expr_impl(
+    ctx: &mut Context,
     loc: &mut Loc,
     s: Bytes,
     terms: Option<&[u8]>,
     opt: ParseExprOpt,
     trim_right_sp: bool,
-    ctx: &mut Context,
 ) -> Result<(usize, Arc<Value>)> {
-    parse_expr_impl_ext(loc, s, terms, opt, trim_right_sp, false, ctx)
+    parse_expr_impl_ext(ctx, loc, s, terms, opt, trim_right_sp, false)
 }
 
 pub fn parse_expr_impl_ext(
+    ctx: &mut Context,
     loc: &mut Loc,
     s: Bytes,
     terms: Option<&[u8]>,
@@ -554,7 +555,6 @@ pub fn parse_expr_impl_ext(
     trim_right_sp: bool,
     // This is for compatibility with a read-past-end in ckati
     end_paren: bool,
-    ctx: &mut Context,
 ) -> Result<(usize, Arc<Value>)> {
     let list_loc = *loc;
 
@@ -622,7 +622,7 @@ pub fn parse_expr_impl_ext(
                 return Ok((i + 1, Arc::new(Value::List(Some(item_loc), list))));
             }
 
-            let (n, v) = parse_dollar(loc, s.slice(i..), end_paren, ctx)?;
+            let (n, v) = parse_dollar(ctx, loc, s.slice(i..), end_paren)?;
             list.push(v);
             i += n;
             b = i;
@@ -723,12 +723,12 @@ pub fn parse_expr_impl_ext(
 }
 
 pub fn parse_expr(
+    ctx: &mut Context,
     loc: &mut Loc,
     s: Bytes,
     opt: ParseExprOpt,
-    ctx: &mut Context,
 ) -> Result<Arc<Value>> {
-    let (_i, val) = parse_expr_impl(loc, s, None, opt, false, ctx)?;
+    let (_i, val) = parse_expr_impl(ctx, loc, s, None, opt, false)?;
     Ok(val)
 }
 
@@ -741,20 +741,20 @@ mod tests {
         let mut ctx = Context::new();
         assert_eq!(
             parse_expr(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"foo"),
                 ParseExprOpt::Normal,
-                &mut ctx
             )
             .unwrap(),
             Arc::new(Value::Literal(None, Bytes::from_static(b"foo")))
         );
         assert_eq!(
             parse_expr(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"$(foo)"),
                 ParseExprOpt::Normal,
-                &mut ctx
             )
             .unwrap(),
             Arc::new(Value::SymRef(Loc::default(), ctx.symtab.intern("foo")))
@@ -766,7 +766,7 @@ mod tests {
         let mut ctx = Context::new();
         let s = Bytes::from_static(b"$(eval dst := $$(notdir $$(src)))");
         assert_eq!(
-            parse_expr(&mut Loc::default(), s, ParseExprOpt::Define, &mut ctx).unwrap(),
+            parse_expr(&mut ctx, &mut Loc::default(), s, ParseExprOpt::Define).unwrap(),
             Arc::new(Value::Func {
                 loc: Loc::default(),
                 fi: ctx.get_func_info(b"eval").unwrap(),
@@ -789,10 +789,10 @@ mod tests {
         let mut ctx = Context::new();
         assert_eq!(
             parse_dollar(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"${foo}bar"),
                 false,
-                &mut ctx
             )
             .unwrap(),
             (
@@ -802,10 +802,10 @@ mod tests {
         );
         assert_eq!(
             parse_dollar(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"$(info ***   - Re-execute)"),
                 false,
-                &mut ctx,
             )
             .unwrap(),
             (
@@ -822,10 +822,10 @@ mod tests {
         );
         assert_eq!(
             parse_dollar(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"$(info ***   - Re-execute envsetup (\". envsetup.sh\"))"),
                 false,
-                &mut ctx,
             )
             .unwrap(),
             (
@@ -847,10 +847,10 @@ mod tests {
         let mut ctx = Context::new();
         assert_eq!(
             parse_expr(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"$(call to-lower,$(upper))"),
                 ParseExprOpt::Normal,
-                &mut ctx
             )
             .unwrap(),
             Arc::new(Value::Func {
@@ -869,10 +869,10 @@ mod tests {
         let mut ctx = Context::new();
         assert_eq!(
             parse_expr(
+                &mut ctx,
                 &mut Loc::default(),
                 Bytes::from_static(b"$(subst $(space),$,,$(foo))"),
                 ParseExprOpt::Normal,
-                &mut ctx
             )
             .unwrap(),
             Arc::new(Value::Func {
@@ -902,13 +902,13 @@ mod tests {
         let mut loc = Loc::default();
         assert_eq!(
             parse_expr_impl_ext(
+                &mut ctx,
                 &mut loc,
                 Bytes::from_static(b"$(BAR"),
                 None,
                 ParseExprOpt::Normal,
                 false,
                 false,
-                &mut ctx
             )
             .unwrap_err()
             .to_string(),
@@ -916,13 +916,13 @@ mod tests {
         );
         assert_eq!(
             parse_expr_impl_ext(
+                &mut ctx,
                 &mut loc,
                 Bytes::from_static(b"$(BAR"),
                 None,
                 ParseExprOpt::Normal,
                 false,
                 true,
-                &mut ctx
             )
             .unwrap(),
             (6, Arc::new(Value::SymRef(loc, ctx.symtab.intern("BAR"))))

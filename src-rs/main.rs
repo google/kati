@@ -60,7 +60,7 @@ use tikv_jemallocator::Jemalloc;
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
 
-fn read_bootstrap_makefile(targets: &[Symbol], ctx: &mut Context) -> Result<Vec<Stmt>> {
+fn read_bootstrap_makefile(ctx: &mut Context, targets: &[Symbol]) -> Result<Vec<Stmt>> {
     let mut bootstrap = BytesMut::new();
     bootstrap.put_slice(b"CC?=cc\n");
     if cfg!(target_os = "macos") {
@@ -103,12 +103,12 @@ fn read_bootstrap_makefile(targets: &[Symbol], ctx: &mut Context) -> Result<Vec<
 
     let bootstrap_sym = ctx.symtab.intern("*bootstrap*");
     kati::parser::parse_buf(
+        ctx,
         &bootstrap.freeze(),
         Loc {
             filename: Some(bootstrap_sym),
             line: 0,
         },
-        ctx,
     )
 }
 
@@ -126,7 +126,7 @@ fn run(
 
     if FLAGS.generate_ninja && (FLAGS.regen || FLAGS.dump_kati_stamp) {
         let _tr = ScopedTimeReporter::new("regen_check_time");
-        if !needs_regen(start_time, &orig_args, ctx) {
+        if !needs_regen(ctx, start_time, &orig_args) {
             eprintln!("No need to regenerate ninja file");
             return Ok(0);
         }
@@ -166,7 +166,7 @@ fn run(
         )?;
     }
 
-    let bootstrap_asts = read_bootstrap_makefile(&targets, ctx)?;
+    let bootstrap_asts = read_bootstrap_makefile(ctx, &targets)?;
 
     {
         let _frame = ev.enter(
@@ -177,7 +177,7 @@ fn run(
         ev.in_bootstrap();
         for stmt in bootstrap_asts.iter() {
             log!("{stmt:?}");
-            stmt.eval(&mut ev, ctx)?;
+            stmt.eval(ctx, &mut ev)?;
         }
     }
 
@@ -191,15 +191,15 @@ fn run(
         let bootstrap_sym = ctx.symtab.intern("*bootstrap*");
         for l in cl_vars {
             let asts = kati::parser::parse_buf(
+                ctx,
                 l,
                 Loc {
                     filename: Some(bootstrap_sym),
                     line: 0,
                 },
-                ctx,
             )?;
             assert!(asts.len() == 1);
-            asts[0].eval(&mut ev, ctx)?;
+            asts[0].eval(ctx, &mut ev)?;
         }
     }
     ev.in_toplevel_makefile();
@@ -218,12 +218,12 @@ fn run(
             Bytes::from(makefile.as_bytes().to_vec()),
             Loc::default(),
         );
-        let Some(mk) = kati::file_cache::get_makefile(&makefile, ctx)? else {
+        let Some(mk) = kati::file_cache::get_makefile(ctx, &makefile)? else {
             bail!("makefile not found")
         };
         for stmt in mk.stmts.iter() {
             log!("{stmt:?}");
-            stmt.eval(&mut ev, ctx)?;
+            stmt.eval(ctx, &mut ev)?;
         }
     }
 
@@ -239,7 +239,7 @@ fn run(
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("make dep time");
-        nodes = make_dep(&mut ev, ctx, targets)?;
+        nodes = make_dep(ctx, &mut ev, targets)?;
     }
 
     if FLAGS.is_syntax_check_only {
@@ -253,15 +253,15 @@ fn run(
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("generate ninja time");
-        generate_ninja(&nodes, &mut ev, ctx, orig_args.as_bytes(), start_time)?;
+        generate_ninja(ctx, &nodes, &mut ev, orig_args.as_bytes(), start_time)?;
         ev.finish()?;
         return Ok(0);
     }
 
     for (name, export) in ev.exports.clone() {
         if export {
-            let value = if let Some(v) = ev.lookup_var(name, ctx)? {
-                v.read().eval_to_buf(&mut ev, ctx)?
+            let value = if let Some(v) = ev.lookup_var(ctx, name)? {
+                v.read().eval_to_buf(ctx, &mut ev)?
             } else {
                 Bytes::new()
             };
@@ -295,7 +295,7 @@ fn run(
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("exec time");
-        kati::exec::exec(nodes, &mut ev, ctx)?;
+        kati::exec::exec(ctx, nodes, &mut ev)?;
     }
 
     ev.finish()?;

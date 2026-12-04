@@ -52,14 +52,14 @@ impl Statement {
         }
     }
 
-    pub fn eval(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<()> {
+    pub fn eval(&self, ctx: &mut Context, ev: &mut Evaluator) -> Result<()> {
         match self {
-            Statement::Rule(s) => ev.eval_rule(s, ctx),
-            Statement::Assign(s) => ev.eval_assign(s, ctx),
-            Statement::Command(s) => ev.eval_command(s, ctx),
-            Statement::If(s) => ev.eval_if(s, ctx),
-            Statement::Include(s) => ev.eval_include(s, ctx),
-            Statement::Export(s) => ev.eval_export(s, ctx),
+            Statement::Rule(s) => ev.eval_rule(ctx, s),
+            Statement::Assign(s) => ev.eval_assign(ctx, s),
+            Statement::Command(s) => ev.eval_command(ctx, s),
+            Statement::If(s) => ev.eval_if(ctx, s),
+            Statement::Include(s) => ev.eval_include(ctx, s),
+            Statement::Export(s) => ev.eval_export(ctx, s),
         }
     }
 }
@@ -189,7 +189,7 @@ impl AssignStmt {
         self.loc
     }
 
-    pub fn get_lhs_symbol(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<Symbol> {
+    pub fn get_lhs_symbol(&self, ctx: &mut Context, ev: &mut Evaluator) -> Result<Symbol> {
         if let Value::Literal(_, v) = &*self.lhs {
             if v.is_empty() {
                 error_loc!(&ctx.symtab, Some(&self.loc), "*** empty variable name.");
@@ -202,7 +202,7 @@ impl AssignStmt {
             return Ok((*cache).unwrap());
         }
 
-        let buf = self.lhs.eval_to_buf(ev, ctx)?;
+        let buf = self.lhs.eval_to_buf(ctx, ev)?;
         if buf.is_empty() {
             error_loc!(&ctx.symtab, Some(&self.loc), "*** empty variable name.");
         }

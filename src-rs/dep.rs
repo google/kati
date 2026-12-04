@@ -451,7 +451,7 @@ struct PickedRuleInfo {
 }
 
 impl<'a> DepBuilder<'a> {
-    fn new(ev: &'a mut Evaluator, ctx: &'a mut Context) -> Result<Self> {
+    fn new(ctx: &'a mut Context, ev: &'a mut Evaluator) -> Result<Self> {
         let rule_vars = std::mem::take(&mut ev.rule_vars);
         let depfile_var_name = ctx.symtab.intern(".KATI_DEPFILE");
         let implicit_outputs_var_name = ctx.symtab.intern(".KATI_IMPLICIT_OUTPUTS");
@@ -646,7 +646,7 @@ impl<'a> DepBuilder<'a> {
             if let Some(var) =
                 vars.lookup(self.implicit_outputs_var_name, &mut self.ctx.used_env_vars)
             {
-                let implicit_outputs = var.read().eval_to_buf(self.ev, self.ctx)?;
+                let implicit_outputs = var.read().eval_to_buf(self.ctx, self.ev)?;
 
                 for output in word_scanner(&implicit_outputs) {
                     let sym = self
@@ -669,7 +669,7 @@ impl<'a> DepBuilder<'a> {
             }
 
             if let Some(var) = vars.lookup(self.validations_var_name, &mut self.ctx.used_env_vars) {
-                let validations = var.read().eval_to_buf(self.ev, self.ctx)?;
+                let validations = var.read().eval_to_buf(self.ctx, self.ev)?;
 
                 for validation in word_scanner(&validations) {
                     let sym = self
@@ -1032,12 +1032,12 @@ impl<'a> DepBuilder<'a> {
                 let mut new_var = var.clone();
                 match var.read().assign_op {
                     Some(AssignOp::PlusEq) => {
-                        if let Some(old_var) = self.ev.lookup_var(*name, self.ctx)? {
-                            let mut s = old_var.read().eval_to_buf_mut(self.ev, self.ctx)?;
+                        if let Some(old_var) = self.ev.lookup_var(self.ctx, *name)? {
+                            let mut s = old_var.read().eval_to_buf_mut(self.ctx, self.ev)?;
                             if !s.is_empty() {
                                 s.put_u8(b' ')
                             }
-                            new_var.read().eval(self.ev, self.ctx, &mut s)?;
+                            new_var.read().eval(self.ctx, self.ev, &mut s)?;
                             new_var = Variable::with_simple_string(
                                 s.freeze(),
                                 old_var.read().origin(),
@@ -1047,7 +1047,7 @@ impl<'a> DepBuilder<'a> {
                         }
                     }
                     Some(AssignOp::QuestionEq)
-                        if self.ev.lookup_var(*name, self.ctx)?.is_some() =>
+                        if self.ev.lookup_var(self.ctx, *name)?.is_some() =>
                     {
                         continue;
                     }
@@ -1297,11 +1297,11 @@ impl<'a> DepBuilder<'a> {
 }
 
 pub fn make_dep(
-    ev: &mut Evaluator,
     ctx: &mut Context,
+    ev: &mut Evaluator,
     targets: Vec<Symbol>,
 ) -> Result<Vec<NamedDepNode>> {
-    let mut db = DepBuilder::new(ev, ctx)?;
+    let mut db = DepBuilder::new(ctx, ev)?;
     let _tr = ScopedTimeReporter::new("make dep (build)");
     db.build(targets)
 }

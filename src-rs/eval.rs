@@ -390,12 +390,12 @@ impl Evaluator {
 
     pub fn eval_rhs(
         &mut self,
+        ctx: &mut Context,
         lhs: Symbol,
         rhs_v: Arc<Value>,
         orig_rhs: Bytes,
         op: AssignOp,
         is_override: bool,
-        ctx: &mut Context,
     ) -> Result<(Var, bool)> {
         let (origin, current_frame) = if self.is_bootstrap {
             (VarOrigin::Default, None)
@@ -415,11 +415,11 @@ impl Evaluator {
             AssignOp::ColonEq => {
                 prev = self.peek_var_in_current_scope(lhs, &ctx.symtab);
                 result = Variable::with_simple_value(
+                    ctx,
                     origin,
                     current_frame,
                     self.loc,
                     self,
-                    ctx,
                     &rhs_v,
                 )?;
             }
@@ -428,7 +428,7 @@ impl Evaluator {
                 result = Variable::new_recursive(rhs_v, origin, current_frame, self.loc, orig_rhs);
             }
             AssignOp::PlusEq => {
-                prev = self.lookup_var_in_current_scope(lhs, ctx)?;
+                prev = self.lookup_var_in_current_scope(ctx, lhs)?;
                 if let Some(prev) = prev.clone() {
                     if prev.read().readonly {
                         error_loc!(
@@ -440,7 +440,7 @@ impl Evaluator {
                     }
                     result = prev;
                     if result.read().immediate_eval() {
-                        let buf = rhs_v.eval_to_buf(self, ctx)?;
+                        let buf = rhs_v.eval_to_buf(ctx, self)?;
                         result
                             .write()
                             .append_str(&buf, current_frame, &ctx.symtab)?;
@@ -459,7 +459,7 @@ impl Evaluator {
                 }
             }
             AssignOp::QuestionEq => {
-                prev = self.lookup_var_in_current_scope(lhs, ctx)?;
+                prev = self.lookup_var_in_current_scope(ctx, lhs)?;
                 if let Some(prev) = prev.clone() {
                     result = prev;
                     needs_assign = false;
@@ -481,13 +481,13 @@ impl Evaluator {
         Ok((result, needs_assign))
     }
 
-    pub fn eval_assign(&mut self, stmt: &AssignStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_assign(&mut self, ctx: &mut Context, stmt: &AssignStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
         self.in_rule = false;
-        let lhs = stmt.get_lhs_symbol(self, ctx)?;
+        let lhs = stmt.get_lhs_symbol(ctx, self)?;
 
         if lhs == ctx.symtab.kati_readonly_sym {
-            let rhs = stmt.rhs.eval_to_buf(self, ctx)?;
+            let rhs = stmt.rhs.eval_to_buf(ctx, self)?;
             for name in word_scanner(&rhs) {
                 let name = ctx.symtab.intern(rhs.slice_ref(name));
                 let Some(var) = ctx.symtab.get_global_var(name, &mut ctx.used_env_vars) else {
@@ -505,12 +505,12 @@ impl Evaluator {
 
         let is_override = stmt.directive.map(|v| v.is_override).unwrap_or(false);
         let (var, needs_assign) = self.eval_rhs(
+            ctx,
             lhs,
             stmt.rhs.clone(),
             stmt.orig_rhs.clone(),
             stmt.op,
             is_override,
-            ctx,
         )?;
         if needs_assign {
             let mut readonly = false;
@@ -538,9 +538,9 @@ impl Evaluator {
     // parses <before_term> into Symbol instances until encountering ':'
     // Returns the remainder of <before_term>.
     pub fn parse_rule_targets(
+        ctx: &mut Context,
         loc: &Loc,
         before_term: &Bytes,
-        ctx: &mut Context,
     ) -> Result<(Bytes, Vec<Symbol>, bool)> {
         let Some(idx) = memchr(b':', before_term) else {
             error_loc!(&ctx.symtab, Some(loc), "*** missing separator.");
@@ -579,8 +579,8 @@ impl Evaluator {
             .to_string()
     }
 
-    pub fn mark_vars_readonly(&mut self, vars_list: &Value, ctx: &mut Context) -> Result<()> {
-        let vars_list_string = vars_list.eval_to_buf(self, ctx)?;
+    pub fn mark_vars_readonly(&mut self, ctx: &mut Context, vars_list: &Value) -> Result<()> {
+        let vars_list_string = vars_list.eval_to_buf(ctx, self)?;
         for name in word_scanner(&vars_list_string) {
             let name = ctx.symtab.intern(vars_list_string.slice_ref(name));
             let Some(var) = self
@@ -603,11 +603,11 @@ impl Evaluator {
 
     pub fn eval_rule_specific_assign(
         &mut self,
+        ctx: &mut Context,
         targets: &[Symbol],
         stmt: &RuleStmt,
         after_targets: &Bytes,
         separator_pos: usize,
-        ctx: &mut Context,
     ) -> Result<()> {
         let assign = parse_assign_statement(after_targets, separator_pos);
         let var_sym = ctx.symtab.intern(after_targets.slice_ref(assign.lhs));
@@ -645,16 +645,16 @@ impl Evaluator {
             self.current_scope = Some(scope);
             if var_sym == ctx.symtab.kati_readonly_sym {
                 if let Some(rhs) = rhs {
-                    self.mark_vars_readonly(&rhs, ctx)?;
+                    self.mark_vars_readonly(ctx, &rhs)?;
                 }
             } else {
                 let (rhs_var, needs_assign) = self.eval_rhs(
+                    ctx,
                     var_sym,
                     rhs.unwrap(),
                     Bytes::from_static(b"*TODO*"),
                     assign.op,
                     false,
-                    ctx,
                 )?;
                 if needs_assign {
                     let mut readonly = false;
@@ -682,11 +682,11 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn eval_rule(&mut self, stmt: &RuleStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_rule(&mut self, ctx: &mut Context, stmt: &RuleStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
         self.in_rule = false;
 
-        let before_term = stmt.lhs.eval_to_buf(self, ctx)?;
+        let before_term = stmt.lhs.eval_to_buf(ctx, self)?;
         // See semicolon.mk.
         if before_term.iter().all(|c| b" \t\n;".contains(c)) {
             if stmt.sep == RuleSep::Semicolon {
@@ -700,7 +700,7 @@ impl Evaluator {
         }
 
         let (mut after_targets, targets, is_pattern_rule) =
-            Evaluator::parse_rule_targets(self.loc.as_ref().unwrap(), &before_term, ctx)?;
+            Evaluator::parse_rule_targets(ctx, self.loc.as_ref().unwrap(), &before_term)?;
         let is_double_colon = after_targets.starts_with(b":");
         if is_double_colon {
             after_targets.advance(1);
@@ -727,11 +727,11 @@ impl Evaluator {
             && separator_pos > 0
         {
             return self.eval_rule_specific_assign(
+                ctx,
                 &targets,
                 stmt,
                 &after_targets,
                 separator_pos,
-                ctx,
             );
         }
 
@@ -747,7 +747,7 @@ impl Evaluator {
         } else {
             rule.outputs = targets;
         }
-        rule.parse_prerequisites(&after_targets, separator_pos, stmt, ctx)?;
+        rule.parse_prerequisites(ctx, &after_targets, separator_pos, stmt)?;
 
         if stmt.sep == RuleSep::Semicolon {
             rule.cmds.push(stmt.rhs.clone().unwrap());
@@ -784,13 +784,13 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn eval_command(&mut self, stmt: &CommandStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_command(&mut self, ctx: &mut Context, stmt: &CommandStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
 
         if !self.in_rule {
-            let stmts = parse_buf_no_stats(stmt.orig(), stmt.loc(), ctx)?;
+            let stmts = parse_buf_no_stats(ctx, stmt.orig(), stmt.loc())?;
             for a in &stmts {
-                a.eval(self, ctx)?;
+                a.eval(ctx, self)?;
             }
             return Ok(());
         }
@@ -805,12 +805,12 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn eval_if(&mut self, stmt: &IfStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_if(&mut self, ctx: &mut Context, stmt: &IfStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
 
         let is_true = match stmt.op {
             CondOp::Ifdef | CondOp::Ifndef => {
-                let var_name = stmt.lhs.eval_to_buf(self, ctx)?;
+                let var_name = stmt.lhs.eval_to_buf(ctx, self)?;
                 let lhs = trim_right_space(&var_name);
                 if lhs.iter().any(is_space_byte) {
                     error_loc!(
@@ -820,7 +820,7 @@ impl Evaluator {
                     );
                 }
                 let lhs = ctx.symtab.intern(var_name.slice_ref(lhs));
-                if let Some(v) = self.lookup_var_in_current_scope(lhs, ctx)? {
+                if let Some(v) = self.lookup_var_in_current_scope(ctx, lhs)? {
                     let v = v.read();
                     v.used(self, &ctx.symtab, &lhs)?;
                     v.string(ctx)?.is_empty() == (stmt.op == CondOp::Ifndef)
@@ -829,11 +829,11 @@ impl Evaluator {
                 }
             }
             CondOp::Ifeq | CondOp::Ifneq => {
-                let lhs = stmt.lhs.eval_to_buf(self, ctx)?;
+                let lhs = stmt.lhs.eval_to_buf(ctx, self)?;
                 let rhs = stmt
                     .rhs
                     .as_ref()
-                    .map(|v| v.eval_to_buf(self, ctx))
+                    .map(|v| v.eval_to_buf(ctx, self))
                     .unwrap_or_else(|| Ok(Bytes::new()))?;
                 (lhs == rhs) == (stmt.op == CondOp::Ifeq)
             }
@@ -845,16 +845,16 @@ impl Evaluator {
         };
         for a in stmts.iter() {
             log!("{:?}", a);
-            a.eval(self, ctx)?;
+            a.eval(ctx, self)?;
         }
         Ok(())
     }
 
-    pub fn do_include(&mut self, fname: &Bytes, ctx: &mut Context) -> Result<()> {
+    pub fn do_include(&mut self, ctx: &mut Context, fname: &Bytes) -> Result<()> {
         let filename = OsStr::from_bytes(fname);
         collect_stats_with_slow_report!("included makefiles", filename);
 
-        let Some(mk) = file_cache::get_makefile(filename, ctx)? else {
+        let Some(mk) = file_cache::get_makefile(ctx, filename)? else {
             error_loc!(
                 &ctx.symtab,
                 self.loc.as_ref(),
@@ -865,7 +865,7 @@ impl Evaluator {
 
         let v = fname.slice_ref(trim_leading_curdir(fname));
         let makefile_list_sym = ctx.symtab.makefile_list_sym;
-        if let Some(var_list) = self.lookup_var(makefile_list_sym, ctx)? {
+        if let Some(var_list) = self.lookup_var(ctx, makefile_list_sym)? {
             var_list
                 .write()
                 .append_str(&v, self.current_frame_opt(), &ctx.symtab)?;
@@ -884,7 +884,7 @@ impl Evaluator {
         }
         for stmt in mk.stmts.iter() {
             log!("{stmt:?}");
-            stmt.eval(self, ctx)?;
+            stmt.eval(ctx, self)?;
         }
 
         if !self.profiled_files.is_empty() {
@@ -895,11 +895,11 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn eval_include(&mut self, stmt: &IncludeStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_include(&mut self, ctx: &mut Context, stmt: &IncludeStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
         self.in_rule = false;
 
-        let pats = stmt.expr.eval_to_buf(self, ctx)?;
+        let pats = stmt.expr.eval_to_buf(ctx, self)?;
         for pat in word_scanner(&pats) {
             let pat = pats.slice_ref(pat);
             let files = crate::fileutil::glob(pat.clone(), &mut ctx.glob_cache);
@@ -945,7 +945,7 @@ impl Evaluator {
                 {
                     let _frame = self.enter(FrameType::Parse, fname.clone(), stmt.loc());
                     let loc_str = stmt.loc().display(&ctx.symtab);
-                    self.do_include(fname, ctx)
+                    self.do_include(ctx, fname)
                         .with_context(|| format!("In file included from {loc_str}:"))?;
                 }
             }
@@ -954,11 +954,11 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn eval_export(&mut self, stmt: &ExportStmt, ctx: &mut Context) -> Result<()> {
+    pub fn eval_export(&mut self, ctx: &mut Context, stmt: &ExportStmt) -> Result<()> {
         self.loc = Some(stmt.loc());
         self.in_rule = false;
 
-        let exports = stmt.expr.eval_to_buf(self, ctx)?;
+        let exports = stmt.expr.eval_to_buf(ctx, self)?;
         for tok in word_scanner(&exports) {
             let equal_index = memchr(b'=', tok);
             let lhs;
@@ -997,7 +997,7 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn lookup_var_global(&self, name: Symbol, ctx: &mut Context) -> Option<Var> {
+    pub fn lookup_var_global(&self, ctx: &mut Context, name: Symbol) -> Option<Var> {
         let v = ctx.symtab.get_global_var(name, &mut ctx.used_env_vars);
         if v.is_none() {
             ctx.used_undefined_vars.insert(name);
@@ -1096,8 +1096,8 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn lookup_var_for_eval(&mut self, name: Symbol, ctx: &mut Context) -> Result<Option<Var>> {
-        if let Some(var) = self.lookup_var(name, ctx)? {
+    pub fn lookup_var_for_eval(&mut self, ctx: &mut Context, name: Symbol) -> Result<Option<Var>> {
+        if let Some(var) = self.lookup_var(ctx, name)? {
             if !self.symbols_for_eval.insert(name) {
                 error_loc!(
                     &ctx.symtab,
@@ -1115,7 +1115,7 @@ impl Evaluator {
         self.symbols_for_eval.remove(&name);
     }
 
-    pub fn lookup_var(&mut self, name: Symbol, ctx: &mut Context) -> Result<Option<Var>> {
+    pub fn lookup_var(&mut self, ctx: &mut Context, name: Symbol) -> Result<Option<Var>> {
         let mut result = None;
 
         if let Some(current_scope) = &self.current_scope {
@@ -1123,7 +1123,7 @@ impl Evaluator {
         }
 
         if result.is_none() {
-            result = self.lookup_var_global(name, ctx);
+            result = self.lookup_var_global(ctx, name);
         }
 
         self.trace_variable_lookup("lookup", &name, &result, &ctx.symtab)?;
@@ -1146,13 +1146,13 @@ impl Evaluator {
 
     pub fn lookup_var_in_current_scope(
         &mut self,
-        name: Symbol,
         ctx: &mut Context,
+        name: Symbol,
     ) -> Result<Option<Var>> {
         let result = if let Some(current_scope) = &self.current_scope {
             current_scope.lookup(name, &mut ctx.used_env_vars)
         } else {
-            self.lookup_var_global(name, ctx)
+            self.lookup_var_global(ctx, name)
         };
 
         self.trace_variable_lookup("scope lookup", &name, &result, &ctx.symtab)?;
@@ -1167,9 +1167,9 @@ impl Evaluator {
         }
     }
 
-    pub fn eval_var(&mut self, name: Symbol, ctx: &mut Context) -> Result<Bytes> {
-        if let Some(var) = self.lookup_var(name, ctx)? {
-            var.read().eval_to_buf(self, ctx)
+    pub fn eval_var(&mut self, ctx: &mut Context, name: Symbol) -> Result<Bytes> {
+        if let Some(var) = self.lookup_var(ctx, name)? {
+            var.read().eval_to_buf(ctx, self)
         } else {
             Ok(Bytes::new())
         }
@@ -1186,7 +1186,7 @@ impl Evaluator {
     }
 
     pub fn get_shell(&mut self, ctx: &mut Context) -> Result<Bytes> {
-        self.eval_var(ctx.symtab.shell_sym, ctx)
+        self.eval_var(ctx, ctx.symtab.shell_sym)
     }
 
     pub fn get_shell_flag(&self) -> &'static [u8] {
@@ -1195,7 +1195,7 @@ impl Evaluator {
 
     fn get_allow_rules(&mut self, ctx: &mut Context) -> Result<RulesAllowed> {
         Ok(
-            match self.eval_var(ctx.symtab.allow_rules_sym, ctx)?.as_ref() {
+            match self.eval_var(ctx, ctx.symtab.allow_rules_sym)?.as_ref() {
                 b"warning" => RulesAllowed::Warning,
                 b"error" => RulesAllowed::Error,
                 _ => RulesAllowed::Allowed,

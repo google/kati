@@ -381,14 +381,14 @@ impl Variable {
     }
 
     pub fn with_simple_value(
+        ctx: &mut Context,
         origin: VarOrigin,
         frame: Option<Arc<Frame>>,
         loc: Option<Loc>,
         ev: &mut Evaluator,
-        ctx: &mut Context,
         v: &Value,
     ) -> Result<Arc<RwLock<Self>>> {
-        let value = v.eval_to_buf(ev, ctx)?;
+        let value = v.eval_to_buf(ctx, ev)?;
         Ok(Arc::new(RwLock::new(Self {
             loc,
             definition: frame,
@@ -471,8 +471,8 @@ impl Variable {
 impl Evaluable for Variable {
     fn eval(
         &self,
-        ev: &mut crate::eval::Evaluator,
         ctx: &mut Context,
+        ev: &mut crate::eval::Evaluator,
         out: &mut BytesMut,
     ) -> Result<()> {
         match &self.value {
@@ -480,10 +480,10 @@ impl Evaluable for Variable {
                 out.put_slice(v.as_slice());
             }
             InnerVar::Recursive { v, .. } => {
-                v.eval(ev, ctx, out)?;
+                v.eval(ctx, ev, out)?;
             }
             InnerVar::AutoCommand(_, a) => {
-                a.eval(ev, ctx, out)?;
+                a.eval(ctx, ev, out)?;
             }
             InnerVar::ShellStatus => {
                 if ev.is_evaluating_command {
@@ -516,11 +516,11 @@ impl Evaluable for Variable {
     }
 
     #[inline]
-    fn eval_to_buf(&self, ev: &mut crate::eval::Evaluator, ctx: &mut Context) -> Result<Bytes> {
+    fn eval_to_buf(&self, ctx: &mut Context, ev: &mut crate::eval::Evaluator) -> Result<Bytes> {
         if let InnerVar::Simple(sv) = &self.value {
             return Ok(sv.to_bytes());
         }
-        Ok(self.eval_to_buf_mut(ev, ctx)?.freeze())
+        Ok(self.eval_to_buf_mut(ctx, ev)?.freeze())
     }
 
     fn is_func(&self, symtab: &Symtab) -> bool {
