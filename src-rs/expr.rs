@@ -93,7 +93,7 @@ impl Evaluable for Value {
             }
             Value::SymRef(_, sym) => {
                 let sym = *sym;
-                if let Some(v) = ev.lookup_var(sym, &ctx.symtab)? {
+                if let Some(v) = ev.lookup_var(sym, ctx)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -113,7 +113,7 @@ impl Evaluable for Value {
                 let name = var.eval_to_buf(ev, ctx)?;
                 ev.eval_depth -= 1;
                 let sym = ctx.symtab.intern(name);
-                if let Some(v) = ev.lookup_var(sym, &ctx.symtab)? {
+                if let Some(v) = ev.lookup_var(sym, ctx)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -137,7 +137,7 @@ impl Evaluable for Value {
                 ev.eval_depth += 1;
                 let name = name.eval_to_buf(ev, ctx)?;
                 let sym = ctx.symtab.intern(name);
-                let v = ev.lookup_var(sym, &ctx.symtab)?;
+                let v = ev.lookup_var(sym, ctx)?;
                 let pat_str = pat.eval_to_buf(ev, ctx)?;
                 let subst = subst.eval_to_buf(ev, ctx)?;
                 ev.eval_depth -= 1;
@@ -174,7 +174,7 @@ impl Evaluable for Value {
             Value::Literal(_, lit) => Ok(lit.clone()),
             Value::SymRef(_, sym) => {
                 let sym = *sym;
-                if let Some(v) = ev.lookup_var(sym, &ctx.symtab)? {
+                if let Some(v) = ev.lookup_var(sym, ctx)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;
@@ -197,7 +197,7 @@ impl Evaluable for Value {
                 let name = var.eval_to_buf(ev, ctx)?;
                 ev.eval_depth -= 1;
                 let sym = ctx.symtab.intern(name);
-                if let Some(v) = ev.lookup_var(sym, &ctx.symtab)? {
+                if let Some(v) = ev.lookup_var(sym, ctx)? {
                     let v = v.read();
                     if let crate::var::InnerVar::Simple(sv) = v.inner() {
                         v.used(ev, &ctx.symtab, &sym)?;

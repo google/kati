@@ -260,7 +260,7 @@ fn run(
 
     for (name, export) in ev.exports.clone() {
         if export {
-            let value = if let Some(v) = ev.lookup_var(name, &ctx.symtab)? {
+            let value = if let Some(v) = ev.lookup_var(name, ctx)? {
                 v.read().eval_to_buf(&mut ev, ctx)?
             } else {
                 Bytes::new()

@@ -14,12 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use fxhash::FxHashMap;
+use fxhash::{FxHashMap, FxHashSet};
 
 use crate::{
     fileutil::GlobCache,
     func::{CommandResult, FUNC_INFO, FuncInfo},
-    symtab::Symtab,
+    symtab::{Symbol, Symtab},
 };
 
 // Context holds what are essentially global variables in one
@@ -30,6 +30,7 @@ pub struct Context {
     func_info_map: FxHashMap<&'static [u8], &'static FuncInfo>,
     pub glob_cache: GlobCache,
     pub command_results: Vec<CommandResult>,
+    pub used_undefined_vars: FxHashSet<Symbol>,
 }
 
 // This default impl is just because clippy will complain
@@ -47,6 +48,7 @@ impl Context {
             func_info_map: FUNC_INFO.iter().map(|f| (f.name, f)).collect(),
             glob_cache: GlobCache::default(),
             command_results: Vec::new(),
+            used_undefined_vars: FxHashSet::default(),
         }
     }
     pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {
