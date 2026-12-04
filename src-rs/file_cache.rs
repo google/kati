@@ -31,17 +31,17 @@ pub struct MakefileCacheManager {
     extra_file_deps: FxHashMap<OsString, SystemTime>,
 }
 
-pub fn get_makefile(filename: &OsStr, ctx: &mut Context) -> Result<Option<Arc<Makefile>>> {
+pub fn get_makefile(ctx: &mut Context, filename: &OsStr) -> Result<Option<Arc<Makefile>>> {
     if let Some(mk) = ctx.makefile_cache.cache.get(filename) {
         return Ok(mk.clone());
     }
     let filename = filename.to_os_string();
-    let mk = Makefile::from_file(&filename, ctx)?;
+    let mk = Makefile::from_file(ctx, &filename)?;
     ctx.makefile_cache.cache.insert(filename, mk.clone());
     Ok(mk)
 }
 
-pub fn add_extra_file_dep(filename: OsString, ctx: &mut Context) {
+pub fn add_extra_file_dep(ctx: &mut Context, filename: OsString) {
     let mtime = std::fs::metadata(&filename)
         .and_then(|m| m.modified())
         .unwrap_or(UNIX_EPOCH);

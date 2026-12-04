@@ -67,11 +67,11 @@ struct Executor<'a> {
 }
 
 impl<'a> Executor<'a> {
-    fn new(ev: &'a mut Evaluator, ctx: &'a mut Context) -> Result<Self> {
+    fn new(ctx: &'a mut Context, ev: &'a mut Evaluator) -> Result<Self> {
         let shell = ev.get_shell(ctx)?;
         let shellflag = ev.get_shell_flag();
         Ok(Executor {
-            ce: CommandEvaluator::new(ev, ctx)?,
+            ce: CommandEvaluator::new(ctx, ev)?,
             ctx,
             done: HashMap::new(),
             shell,
@@ -154,7 +154,7 @@ impl<'a> Executor<'a> {
             return Ok(output_ts);
         }
 
-        let commands = self.ce.eval(n, self.ctx)?;
+        let commands = self.ce.eval(self.ctx, n)?;
         for command in commands {
             self.num_commands += 1;
             if command.echo {
@@ -191,8 +191,8 @@ impl<'a> Executor<'a> {
     }
 }
 
-pub fn exec(roots: Vec<NamedDepNode>, ev: &mut Evaluator, ctx: &mut Context) -> Result<()> {
-    let mut executor = Executor::new(ev, ctx)?;
+pub fn exec(ctx: &mut Context, roots: Vec<NamedDepNode>, ev: &mut Evaluator) -> Result<()> {
+    let mut executor = Executor::new(ctx, ev)?;
     for (_sym, root) in &roots {
         executor.exec_node(root, None)?;
     }

@@ -70,7 +70,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn with_buf(buf: &Bytes, loc: Loc, fixed_lineno: bool, ctx: &'a mut Context) -> Self {
+    fn with_buf(ctx: &'a mut Context, buf: &Bytes, loc: Loc, fixed_lineno: bool) -> Self {
         Self {
             buf: buf.clone(),
             l: 0,
@@ -165,10 +165,10 @@ impl<'a> Parser<'a> {
             let loc = self.loc;
             let mut mutable_loc = self.loc;
             let expr = parse_expr(
+                self.ctx,
                 &mut mutable_loc,
                 line.slice(1..),
                 ParseExprOpt::Command,
-                self.ctx,
             )?;
             self.push_stmt(CommandStmt::new_stmt(loc, line, expr));
             return Ok(());
@@ -242,10 +242,10 @@ impl<'a> Parser<'a> {
         if let Some(mut found) = found {
             found += sep_plus_one;
             rule_lhs = parse_expr(
+                self.ctx,
                 &mut mutable_loc,
                 line.slice_ref(trim_space(&line[..found])),
                 ParseExprOpt::Normal,
-                self.ctx,
             )?;
             if line[found..].starts_with(b";") {
                 rule_sep = RuleSep::Semicolon;
@@ -260,13 +260,13 @@ impl<'a> Parser<'a> {
                 _ => ParseExprOpt::Normal,
             };
             rule_rhs = Some(parse_expr(
+                self.ctx,
                 &mut mutable_loc,
                 line.slice_ref(trim_left_space(&line[found + 1..])),
                 opt,
-                self.ctx,
             )?);
         } else {
-            rule_lhs = parse_expr(&mut mutable_loc, line, ParseExprOpt::Normal, self.ctx)?;
+            rule_lhs = parse_expr(self.ctx, &mut mutable_loc, line, ParseExprOpt::Normal)?;
             rule_rhs = None;
         }
         self.after_rule = true;
@@ -297,17 +297,17 @@ impl<'a> Parser<'a> {
         let assign_loc = self.loc;
         let mut mutable_loc = self.loc;
         let lhs = parse_expr(
+            self.ctx,
             &mut mutable_loc,
             line.slice_ref(assign.lhs),
             ParseExprOpt::Normal,
-            self.ctx,
         )?;
         let orig_rhs = line.slice_ref(assign.rhs);
         let rhs = parse_expr(
+            self.ctx,
             &mut mutable_loc,
             orig_rhs.clone(),
             ParseExprOpt::Normal,
-            self.ctx,
         )?;
 
         self.after_rule = false;
@@ -326,7 +326,7 @@ impl<'a> Parser<'a> {
     fn parse_include(&mut self, line: Bytes, directive: &[u8]) -> Result<()> {
         let loc = self.loc;
         let mut mutable_loc = loc;
-        let expr = parse_expr(&mut mutable_loc, line, ParseExprOpt::Normal, self.ctx)?;
+        let expr = parse_expr(self.ctx, &mut mutable_loc, line, ParseExprOpt::Normal)?;
         self.push_stmt(IncludeStmt::new_stmt(
             loc,
             expr,
@@ -384,10 +384,10 @@ impl<'a> Parser<'a> {
         };
         let mut mutable_loc = assign_loc;
         let lhs = parse_expr(
+            self.ctx,
             &mut mutable_loc,
             self.define_name.clone().unwrap(),
             ParseExprOpt::Normal,
-            self.ctx,
         )?;
         mutable_loc.line += 1;
         let orig_rhs = if self.define_start > 0 {
@@ -396,10 +396,10 @@ impl<'a> Parser<'a> {
             Bytes::new()
         };
         let rhs = parse_expr(
+            self.ctx,
             &mut mutable_loc,
             orig_rhs.clone(),
             ParseExprOpt::Define,
-            self.ctx,
         )?;
 
         self.push_stmt(AssignStmt::new_stmt(
@@ -431,7 +431,7 @@ impl<'a> Parser<'a> {
             CondOp::Ifdef
         };
         let mut mutable_loc = loc;
-        let lhs = parse_expr(&mut mutable_loc, line, ParseExprOpt::Normal, self.ctx)?;
+        let lhs = parse_expr(self.ctx, &mut mutable_loc, line, ParseExprOpt::Normal)?;
         let stmt = IfStmt::new(loc, op, lhs, None);
         self.enter_if(stmt);
         Ok(())
@@ -461,12 +461,12 @@ impl<'a> Parser<'a> {
             let terms = vec![b','];
             let mut n;
             (n, lhs) = parse_expr_impl(
+                self.ctx,
                 &mut mutable_loc,
                 line.clone(),
                 Some(&terms),
                 ParseExprOpt::Normal,
                 true,
-                self.ctx,
             )?;
             line.advance(n);
             if line.first() != Some(&b',') {
@@ -478,13 +478,13 @@ impl<'a> Parser<'a> {
             }
             line = line.slice_ref(trim_left_space(&line[1..]));
             (n, rhs) = parse_expr_impl_ext(
+                self.ctx,
                 &mut mutable_loc,
                 line.clone(),
                 None,
                 ParseExprOpt::Normal,
                 false,
                 true,
-                self.ctx,
             )?;
             line = line.slice_ref(trim_left_space(&line[n.min(line.len())..]));
         } else {
@@ -511,10 +511,10 @@ impl<'a> Parser<'a> {
                 );
             };
             lhs = parse_expr(
+                self.ctx,
                 &mut mutable_loc,
                 line.slice(1..end + 1),
                 ParseExprOpt::Normal,
-                self.ctx,
             )?;
 
             line = line.slice_ref(trim_left_space(&line[end + 2..]));
@@ -542,10 +542,10 @@ impl<'a> Parser<'a> {
                 );
             };
             rhs = parse_expr(
+                self.ctx,
                 &mut mutable_loc,
                 line.slice(1..end + 1),
                 ParseExprOpt::Normal,
-                self.ctx,
             )?;
             line = line.slice_ref(trim_left_space(&line[end + 2..]));
         }
@@ -617,10 +617,10 @@ impl<'a> Parser<'a> {
         let loc = self.loc;
         let mut mutable_loc = loc;
         let expr = parse_expr(
+            self.ctx,
             &mut mutable_loc,
             line.clone(),
             ParseExprOpt::Normal,
-            self.ctx,
         )?;
         self.push_stmt(ExportStmt::new_stmt(loc, expr, is_export));
         Ok(())
@@ -731,31 +731,31 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub fn parse_file(buf: &Bytes, filename: Symbol, ctx: &mut Context) -> Result<Vec<Stmt>> {
+pub fn parse_file(ctx: &mut Context, buf: &Bytes, filename: Symbol) -> Result<Vec<Stmt>> {
     collect_stats!("parse file time");
     let loc = Loc {
         filename: Some(filename),
         line: 0,
     };
-    parse_buf_no_stats_impl(buf, loc, false, ctx)
+    parse_buf_no_stats_impl(ctx, buf, loc, false)
 }
 
-pub fn parse_buf(buf: &Bytes, loc: Loc, ctx: &mut Context) -> Result<Vec<Stmt>> {
+pub fn parse_buf(ctx: &mut Context, buf: &Bytes, loc: Loc) -> Result<Vec<Stmt>> {
     collect_stats!("parse eval time");
-    parse_buf_no_stats_impl(buf, loc, true, ctx)
+    parse_buf_no_stats_impl(ctx, buf, loc, true)
 }
 
-pub fn parse_buf_no_stats(buf: &Bytes, loc: Loc, ctx: &mut Context) -> Result<Vec<Stmt>> {
-    parse_buf_no_stats_impl(buf, loc, true, ctx)
+pub fn parse_buf_no_stats(ctx: &mut Context, buf: &Bytes, loc: Loc) -> Result<Vec<Stmt>> {
+    parse_buf_no_stats_impl(ctx, buf, loc, true)
 }
 
 fn parse_buf_no_stats_impl(
+    ctx: &mut Context,
     buf: &Bytes,
     loc: Loc,
     fixed_lineno: bool,
-    ctx: &mut Context,
 ) -> Result<Vec<Stmt>> {
-    Parser::with_buf(buf, loc, fixed_lineno, ctx).parse()
+    Parser::with_buf(ctx, buf, loc, fixed_lineno).parse()
 }
 
 pub struct ParsedAssign<'a> {
@@ -803,28 +803,28 @@ mod tests {
         let mut ctx = Context::new();
         let loc = Loc::default();
         let stmts = parse_buf(
+            &mut ctx,
             &Bytes::from_static(
                 b"ifdef A\nX:=1\nelse ifdef B\nifdef C\nY:=2\nendif\nelse\nZ:=3\nendif\n",
             ),
             loc,
-            &mut ctx,
         )
         .unwrap();
         assert_eq!(stmts.len(), 1);
         let debug = format!("{:?}", stmts[0]);
         assert!(debug.contains("t=1 f=1"), "{debug}");
 
-        let missing_endif = parse_buf(&Bytes::from_static(b"ifdef A\nX:=1\n"), loc, &mut ctx);
+        let missing_endif = parse_buf(&mut ctx, &Bytes::from_static(b"ifdef A\nX:=1\n"), loc);
         assert!(missing_endif.is_err());
 
         let extra_else = parse_buf(
+            &mut ctx,
             &Bytes::from_static(b"ifdef A\nelse\nelse\nendif\n"),
             loc,
-            &mut ctx,
         );
         assert!(extra_else.is_err());
 
-        let extra_endif = parse_buf(&Bytes::from_static(b"endif\n"), loc, &mut ctx);
+        let extra_endif = parse_buf(&mut ctx, &Bytes::from_static(b"endif\n"), loc);
         assert!(extra_endif.is_err());
     }
 }

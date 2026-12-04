@@ -59,7 +59,7 @@ impl Rule {
         }
     }
 
-    fn parse_inputs(&mut self, inputs_str: &Bytes, ctx: &mut Context) {
+    fn parse_inputs(&mut self, ctx: &mut Context, inputs_str: &Bytes) {
         let mut is_order_only = false;
         for input in word_scanner(inputs_str) {
             if input == b"|" {
@@ -79,10 +79,10 @@ impl Rule {
 
     pub fn parse_prerequisites(
         &mut self,
+        ctx: &mut Context,
         line: &Bytes,
         separator_pos: Option<usize>,
         rule_stmt: &RuleStmt,
-        ctx: &mut Context,
     ) -> Result<()> {
         // line is either
         //    prerequisites [ ; command ]
@@ -102,7 +102,7 @@ impl Rule {
 
         let Some(separator_pos) = memchr(b':', &prereq_string) else {
             // Simple prerequisites
-            self.parse_inputs(&prereq_string, ctx);
+            self.parse_inputs(ctx, &prereq_string);
             return Ok(());
         };
 
@@ -157,7 +157,7 @@ impl Rule {
                 "*** target pattern contains no '%'."
             );
         }
-        self.parse_inputs(&prereq_patterns, ctx);
+        self.parse_inputs(ctx, &prereq_patterns);
         Ok(())
     }
 }

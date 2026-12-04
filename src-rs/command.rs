@@ -62,12 +62,12 @@ enum AutoCommandVariant {
 }
 
 impl AutoCommandVar {
-    pub fn eval(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()> {
+    pub fn eval(&self, ctx: &mut Context, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
         match self.variant {
-            AutoCommandVariant::None => self.eval_impl(ev, ctx, out)?,
+            AutoCommandVariant::None => self.eval_impl(ctx, ev, out)?,
             AutoCommandVariant::D => {
                 let mut buf = BytesMut::new();
-                self.eval_impl(ev, ctx, &mut buf)?;
+                self.eval_impl(ctx, ev, &mut buf)?;
                 let buf = Bytes::from(buf);
                 let mut ww = WordWriter::new(out);
                 for tok in word_scanner(&buf) {
@@ -77,7 +77,7 @@ impl AutoCommandVar {
             }
             AutoCommandVariant::F => {
                 let mut buf = BytesMut::new();
-                self.eval_impl(ev, ctx, &mut buf)?;
+                self.eval_impl(ctx, ev, &mut buf)?;
                 let buf = Bytes::from(buf);
                 let mut ww = WordWriter::new(out);
                 for tok in word_scanner(&buf) {
@@ -88,7 +88,7 @@ impl AutoCommandVar {
         Ok(())
     }
 
-    fn eval_impl(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()> {
+    fn eval_impl(&self, ctx: &mut Context, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
         let current_dep_node = self.current_dep_node.lock();
         let current_dep_node = current_dep_node.as_ref().unwrap().lock();
 
@@ -218,26 +218,26 @@ pub struct CommandEvaluator<'a> {
 }
 
 impl<'a> CommandEvaluator<'a> {
-    pub fn new(ev: &'a mut Evaluator, ctx: &mut Context) -> Result<Self> {
+    pub fn new(ctx: &mut Context, ev: &'a mut Evaluator) -> Result<Self> {
         let found_new_inputs = Arc::new(Mutex::new(false));
         let mut ret = Self {
             ev,
             current_dep_node: Arc::new(Mutex::new(None)),
             found_new_inputs: found_new_inputs.clone(),
         };
-        ret.register_autocommand('@', AutoCommand::At, ctx)?;
-        ret.register_autocommand('<', AutoCommand::Less, ctx)?;
-        ret.register_autocommand('^', AutoCommand::Hat, ctx)?;
-        ret.register_autocommand('+', AutoCommand::Plus, ctx)?;
-        ret.register_autocommand('*', AutoCommand::Star, ctx)?;
-        ret.register_autocommand('?', AutoCommand::Question { found_new_inputs }, ctx)?;
+        ret.register_autocommand(ctx, '@', AutoCommand::At)?;
+        ret.register_autocommand(ctx, '<', AutoCommand::Less)?;
+        ret.register_autocommand(ctx, '^', AutoCommand::Hat)?;
+        ret.register_autocommand(ctx, '+', AutoCommand::Plus)?;
+        ret.register_autocommand(ctx, '*', AutoCommand::Star)?;
+        ret.register_autocommand(ctx, '?', AutoCommand::Question { found_new_inputs })?;
         // TODO: Implement them.
-        ret.register_autocommand('%', AutoCommand::NotImplemented, ctx)?;
-        ret.register_autocommand('|', AutoCommand::NotImplemented, ctx)?;
+        ret.register_autocommand(ctx, '%', AutoCommand::NotImplemented)?;
+        ret.register_autocommand(ctx, '|', AutoCommand::NotImplemented)?;
         Ok(ret)
     }
 
-    fn register_autocommand(&mut self, c: char, a: AutoCommand, ctx: &mut Context) -> Result<()> {
+    fn register_autocommand(&mut self, ctx: &mut Context, c: char, a: AutoCommand) -> Result<()> {
         let sym = ctx.symtab.intern(c.to_string());
         let v = Variable::new_autocommand(
             sym,
@@ -274,7 +274,7 @@ impl<'a> CommandEvaluator<'a> {
         Ok(())
     }
 
-    pub fn eval(&mut self, n: &Arc<Mutex<DepNode>>, ctx: &mut Context) -> Result<Vec<Command>> {
+    pub fn eval(&mut self, ctx: &mut Context, n: &Arc<Mutex<DepNode>>) -> Result<Vec<Command>> {
         let mut result: Vec<Command> = Vec::new();
         let node_cmds;
         let node_output;
@@ -293,7 +293,7 @@ impl<'a> CommandEvaluator<'a> {
         *self.found_new_inputs.lock() = false;
         for v in node_cmds {
             self.ev.loc = v.loc();
-            let cmds_buf = v.eval_to_buf(self.ev, ctx)?;
+            let cmds_buf = v.eval_to_buf(ctx, self.ev)?;
             let mut cmds = cmds_buf;
             let mut global_echo = !FLAGS.is_silent_mode;
             let mut global_ignore_error = false;

@@ -160,7 +160,7 @@ struct NinjaGenerator<'a> {
 }
 
 impl<'a> NinjaGenerator<'a> {
-    fn new(ce: CommandEvaluator<'a>, ctx: &'a mut Context, start_time: SystemTime) -> Result<Self> {
+    fn new(ctx: &'a mut Context, ce: CommandEvaluator<'a>, start_time: SystemTime) -> Result<Self> {
         let shell = Self::escape_ninja(&ce.ev.get_shell(ctx)?);
         let shell_flags = Self::escape_ninja(&Bytes::from_static(ce.ev.get_shell_flag()));
         ce.ev.avoid_io = true;
@@ -235,7 +235,7 @@ impl<'a> NinjaGenerator<'a> {
             loc.unwrap_or_default(),
         );
 
-        let commands = self.ce.eval(node, self.ctx)?;
+        let commands = self.ce.eval(self.ctx, node)?;
         let rule_id = if commands.is_empty() {
             None
         } else {
@@ -441,7 +441,7 @@ impl<'a> NinjaGenerator<'a> {
 
     fn get_depfile(&mut self, node: &DepNode, cmd_buf: &mut BytesMut) -> Result<Option<Bytes>> {
         if let Some(depfile_var) = node.depfile_var.clone() {
-            let depfile = depfile_var.read().eval_to_buf(self.ce.ev, self.ctx)?;
+            let depfile = depfile_var.read().eval_to_buf(self.ctx, self.ce.ev)?;
             return Ok(Some(depfile));
         }
         if !FLAGS.detect_depfiles {
@@ -620,7 +620,7 @@ impl<'a> NinjaGenerator<'a> {
         out.write_all(b"\n")?;
 
         let pool = if let Some(ninja_pool_var) = &node.ninja_pool_var {
-            Some(ninja_pool_var.read().eval_to_buf(self.ce.ev, self.ctx)?)
+            Some(ninja_pool_var.read().eval_to_buf(self.ctx, self.ce.ev)?)
         } else {
             None
         };
@@ -643,7 +643,7 @@ impl<'a> NinjaGenerator<'a> {
             out.write_all(b" phony_output = true\n")?;
         }
         if let Some(tags_var) = &node.tags_var {
-            let tags = tags_var.read().eval_to_buf(self.ce.ev, self.ctx)?;
+            let tags = tags_var.read().eval_to_buf(self.ctx, self.ce.ev)?;
             if !tags.is_empty() {
                 out.write_all(b" tags = ")?;
                 out.write_all(&tags)?;
@@ -737,7 +737,7 @@ impl<'a> NinjaGenerator<'a> {
             let exports = self.ce.ev.exports.clone();
             for (symbol, is_exported) in exports {
                 if is_exported {
-                    let val = self.ce.ev.eval_var(symbol, self.ctx)?;
+                    let val = self.ce.ev.eval_var(self.ctx, symbol)?;
                     write!(out, "export '{}'='", symbol.display(&self.ctx.symtab))?;
                     out.write_all(&val)?;
                     writeln!(out, "'")?;
@@ -891,14 +891,14 @@ fn ninja_file(prefix: &str, suffix: &str) -> OsString {
 }
 
 pub fn generate_ninja(
+    ctx: &mut Context,
     nodes: &Vec<NamedDepNode>,
     ev: &mut Evaluator,
-    ctx: &mut Context,
     orig_args: &[u8],
     start_time: SystemTime,
 ) -> Result<()> {
-    let ce = CommandEvaluator::new(ev, ctx)?;
-    let mut ng = NinjaGenerator::new(ce, ctx, start_time)?;
+    let ce = CommandEvaluator::new(ctx, ev)?;
+    let mut ng = NinjaGenerator::new(ctx, ce, start_time)?;
     ng.generate(nodes, orig_args)?;
     Ok(())
 }
