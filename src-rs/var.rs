@@ -29,18 +29,18 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::{
     command::AutoCommandVar,
+    context::Context,
     error, error_loc,
     eval::Frame,
     loc::Loc,
     strutil::{WordWriter, has_path_prefix},
-    symtab::get_symbol_names,
     warn_loc,
 };
 use crate::{
     eval::Evaluator,
     expr::{Evaluable, Value},
     stmt::AssignOp,
-    symtab::Symbol,
+    symtab::{Symbol, Symtab},
 };
 
 static SPACE_VALUE: LazyLock<Arc<Value>> =
@@ -186,20 +186,38 @@ impl Variable {
         }
     }
     #[inline]
-    pub fn used(&self, ev: &Evaluator, sym: &Symbol) -> Result<()> {
+    pub fn used(&self, ev: &Evaluator, symtab: &Symtab, sym: &Symbol) -> Result<()> {
         if let Some(obsolete) = &self.obsolete {
-            error_loc!(ev.loc.as_ref(), "*** {sym} is obsolete{obsolete}.");
+            error_loc!(
+                symtab,
+                ev.loc.as_ref(),
+                "*** {} is obsolete{obsolete}.",
+                sym.display(symtab)
+            );
         }
         if let Some(deprecated) = &self.deprecated {
-            warn_loc!(ev.loc.as_ref(), "{sym} has been deprecated{deprecated}.");
+            warn_loc!(
+                symtab,
+                ev.loc.as_ref(),
+                "{} has been deprecated{deprecated}.",
+                sym.display(symtab)
+            );
         }
         Ok(())
     }
-    pub fn set_visibility_prefix(&mut self, prefixes: Vec<OsString>, name: &Symbol) -> Result<()> {
+    pub fn set_visibility_prefix(
+        &mut self,
+        prefixes: Vec<OsString>,
+        name: &Symbol,
+        symtab: &Symtab,
+    ) -> Result<()> {
         if self.visibility_prefix.is_none() {
             self.visibility_prefix = Some(prefixes);
         } else if self.visibility_prefix != Some(prefixes) {
-            error!("Visibility prefix conflict on variable: {name}");
+            error!(
+                "Visibility prefix conflict on variable: {}",
+                name.display(symtab)
+            );
         }
         Ok(())
     }
@@ -212,6 +230,7 @@ impl Variable {
         v: Arc<Value>,
         frame: Option<Arc<Frame>>,
         loc: Option<&Loc>,
+        symtab: &Symtab,
     ) -> Result<()> {
         match &mut self.value {
             InnerVar::Simple(_) => {
@@ -230,14 +249,24 @@ impl Variable {
                 self.definition = frame;
             }
             InnerVar::AutoCommand(sym, _) => {
-                error_loc!(loc, "appending to ${sym} is not supported");
+                error_loc!(
+                    symtab,
+                    loc,
+                    "appending to ${} is not supported",
+                    sym.display(symtab)
+                );
             }
             InnerVar::ShellStatus => panic!(),
             InnerVar::VariableNames { .. } => panic!(),
         }
         Ok(())
     }
-    pub fn append_str(&mut self, buf: &Bytes, frame: Option<Arc<Frame>>) -> Result<()> {
+    pub fn append_str(
+        &mut self,
+        buf: &Bytes,
+        frame: Option<Arc<Frame>>,
+        symtab: &Symtab,
+    ) -> Result<()> {
         match &mut self.value {
             InnerVar::Simple(s) => {
                 s.append_slice(buf);
@@ -257,7 +286,7 @@ impl Variable {
                 self.definition = frame;
             }
             InnerVar::AutoCommand(sym, _) => {
-                error!("appending to ${sym} is not supported");
+                error!("appending to ${} is not supported", sym.display(symtab));
             }
             InnerVar::ShellStatus => panic!(),
             InnerVar::VariableNames { .. } => panic!(),
@@ -265,13 +294,18 @@ impl Variable {
         Ok(())
     }
     #[inline]
-    pub fn check_current_referencing_file(&self, loc: &Option<Loc>, sym: Symbol) -> Result<()> {
+    pub fn check_current_referencing_file(
+        &self,
+        loc: &Option<Loc>,
+        symtab: &Symtab,
+        sym: Symbol,
+    ) -> Result<()> {
         let Some(prefixes) = &self.visibility_prefix else {
             return Ok(());
         };
         let loc = loc.unwrap_or_default();
         let mut valid = false;
-        let fname = loc.filename.as_bytes();
+        let fname = loc.filename_bytes(symtab);
         for prefix in prefixes {
             if has_path_prefix(&fname, prefix.as_bytes()) {
                 valid = true;
@@ -285,8 +319,10 @@ impl Variable {
                 .collect::<Vec<Cow<str>>>()
                 .join("\n");
             error!(
-                "{} is not a valid file to reference variable {sym}. Line #{}.\nValid file prefixes:\n{s}",
-                loc.filename, loc.line
+                "{} is not a valid file to reference variable {}. Line #{}.\nValid file prefixes:\n{s}",
+                String::from_utf8_lossy(&fname),
+                sym.display(symtab),
+                loc.line
             );
         }
         Ok(())
@@ -296,7 +332,7 @@ impl Variable {
             InnerVar::Simple(s) => Cow::Borrowed(s.as_slice()),
             InnerVar::Recursive { v: _, orig } => Cow::Borrowed(orig),
             InnerVar::AutoCommand(sym, _) => {
-                error!("$(value {sym}) is not implemented yet");
+                error!("$(value {sym:?}) is not implemented yet");
             }
             InnerVar::ShellStatus => {
                 Cow::Owned(if let Some(status) = SHELL_STATUS.lock().as_ref() {
@@ -351,9 +387,10 @@ impl Variable {
         frame: Option<Arc<Frame>>,
         loc: Option<Loc>,
         ev: &mut Evaluator,
+        ctx: &mut Context,
         v: &Value,
     ) -> Result<Arc<RwLock<Self>>> {
-        let value = v.eval_to_buf(ev)?;
+        let value = v.eval_to_buf(ev, ctx)?;
         Ok(Arc::new(RwLock::new(Self {
             loc,
             definition: frame,
@@ -434,20 +471,26 @@ impl Variable {
 }
 
 impl Evaluable for Variable {
-    fn eval(&self, ev: &mut crate::eval::Evaluator, out: &mut BytesMut) -> Result<()> {
+    fn eval(
+        &self,
+        ev: &mut crate::eval::Evaluator,
+        ctx: &mut Context,
+        out: &mut BytesMut,
+    ) -> Result<()> {
         match &self.value {
             InnerVar::Simple(v) => {
                 out.put_slice(v.as_slice());
             }
             InnerVar::Recursive { v, .. } => {
-                v.eval(ev, out)?;
+                v.eval(ev, ctx, out)?;
             }
             InnerVar::AutoCommand(_, a) => {
-                a.eval(ev, out)?;
+                a.eval(ev, ctx, out)?;
             }
             InnerVar::ShellStatus => {
                 if ev.is_evaluating_command {
                     error_loc!(
+                        &ctx.symtab,
                         ev.loc.as_ref(),
                         "Kati does not support using .SHELLSTATUS inside of a rule"
                     );
@@ -459,11 +502,11 @@ impl Evaluable for Variable {
             }
             InnerVar::VariableNames { all, .. } => {
                 let mut ww = WordWriter::new(out);
-                let symbols = get_symbol_names(|var| !var.read().obsolete());
+                let symbols = ctx.symtab.get_symbol_names(|var| !var.read().obsolete());
                 for (sym, entry) in symbols {
                     if !*all
-                        && let Some(var) = sym.peek_global_var()
-                        && var.read().is_func()
+                        && let Some(var) = ctx.symtab.peek_global_var(sym)
+                        && var.read().is_func(&ctx.symtab)
                     {
                         continue;
                     }
@@ -475,17 +518,17 @@ impl Evaluable for Variable {
     }
 
     #[inline]
-    fn eval_to_buf(&self, ev: &mut crate::eval::Evaluator) -> Result<Bytes> {
+    fn eval_to_buf(&self, ev: &mut crate::eval::Evaluator, ctx: &mut Context) -> Result<Bytes> {
         if let InnerVar::Simple(sv) = &self.value {
             return Ok(sv.to_bytes());
         }
-        Ok(self.eval_to_buf_mut(ev)?.freeze())
+        Ok(self.eval_to_buf_mut(ev, ctx)?.freeze())
     }
 
-    fn is_func(&self) -> bool {
+    fn is_func(&self, symtab: &Symtab) -> bool {
         match &self.value {
             InnerVar::Simple(_) => false,
-            InnerVar::Recursive { v, .. } => v.is_func(),
+            InnerVar::Recursive { v, .. } => v.is_func(symtab),
             InnerVar::AutoCommand(_, _) => true,
             InnerVar::ShellStatus => false,
             InnerVar::VariableNames { .. } => false,

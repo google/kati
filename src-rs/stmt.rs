@@ -20,12 +20,13 @@ use parking_lot::Mutex;
 use std::{fmt::Debug, sync::Arc};
 
 use crate::{
+    context::Context,
     error_loc,
     eval::Evaluator,
     expr::{Evaluable, Value},
     loc::Loc,
     strutil::no_line_break,
-    symtab::{Symbol, intern},
+    symtab::Symbol,
 };
 
 pub type Stmt = Statement;
@@ -51,14 +52,14 @@ impl Statement {
         }
     }
 
-    pub fn eval(&self, ev: &mut Evaluator) -> Result<()> {
+    pub fn eval(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<()> {
         match self {
-            Statement::Rule(s) => ev.eval_rule(s),
-            Statement::Assign(s) => ev.eval_assign(s),
-            Statement::Command(s) => ev.eval_command(s),
-            Statement::If(s) => ev.eval_if(s),
-            Statement::Include(s) => ev.eval_include(s),
-            Statement::Export(s) => ev.eval_export(s),
+            Statement::Rule(s) => ev.eval_rule(s, ctx),
+            Statement::Assign(s) => ev.eval_assign(s, ctx),
+            Statement::Command(s) => ev.eval_command(s, ctx),
+            Statement::If(s) => ev.eval_if(s, ctx),
+            Statement::Include(s) => ev.eval_include(s, ctx),
+            Statement::Export(s) => ev.eval_export(s, ctx),
         }
     }
 }
@@ -118,7 +119,7 @@ impl Debug for RuleStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "RuleStmt(lhs={:?} sep={:?} rhs={:?} loc={})",
+            "RuleStmt(lhs={:?} sep={:?} rhs={:?} loc={:?})",
             self.lhs, self.sep, self.rhs, self.loc
         )
     }
@@ -151,7 +152,7 @@ impl Debug for AssignStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "AssignStmt(lhs={:?} rhs={:?} ({}) opstr={:?} dir={:?} loc={})",
+            "AssignStmt(lhs={:?} rhs={:?} ({}) opstr={:?} dir={:?} loc={:?})",
             self.lhs,
             self.rhs,
             no_line_break(String::from_utf8_lossy(&self.orig_rhs)),
@@ -188,24 +189,24 @@ impl AssignStmt {
         self.loc
     }
 
-    pub fn get_lhs_symbol(&self, ev: &mut Evaluator) -> Result<Symbol> {
+    pub fn get_lhs_symbol(&self, ev: &mut Evaluator, ctx: &mut Context) -> Result<Symbol> {
         if let Value::Literal(_, v) = &*self.lhs {
             if v.is_empty() {
-                error_loc!(Some(&self.loc), "*** empty variable name.");
+                error_loc!(&ctx.symtab, Some(&self.loc), "*** empty variable name.");
             }
 
             let mut cache = self.lhs_sym_cache.lock();
             if cache.is_none() {
-                *cache = Some(intern(v.clone()));
+                *cache = Some(ctx.symtab.intern(v.clone()));
             }
             return Ok((*cache).unwrap());
         }
 
-        let buf = self.lhs.eval_to_buf(ev)?;
+        let buf = self.lhs.eval_to_buf(ev, ctx)?;
         if buf.is_empty() {
-            error_loc!(Some(&self.loc), "*** empty variable name.");
+            error_loc!(&ctx.symtab, Some(&self.loc), "*** empty variable name.");
         }
-        Ok(intern(buf))
+        Ok(ctx.symtab.intern(buf))
     }
 }
 
@@ -218,7 +219,7 @@ pub struct CommandStmt {
 
 impl Debug for CommandStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CommandStmt({:?}, loc={})", self.expr, self.loc)
+        write!(f, "CommandStmt({:?}, loc={:?})", self.expr, self.loc)
     }
 }
 
@@ -250,7 +251,7 @@ impl Debug for IfStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "IfStmt(op={:?}, lhs={:?}, rhs={:?} t={} f={} loc={}",
+            "IfStmt(op={:?}, lhs={:?}, rhs={:?} t={} f={} loc={:?}",
             self.op,
             self.lhs,
             self.rhs,
@@ -287,7 +288,7 @@ pub struct IncludeStmt {
 
 impl Debug for IncludeStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "IncludeStmt({:?}, loc={})", self.expr, self.loc)
+        write!(f, "IncludeStmt({:?}, loc={:?})", self.expr, self.loc)
     }
 }
 
@@ -316,7 +317,7 @@ impl Debug for ExportStmt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ExportStmt({:?}, {}, loc={})",
+            "ExportStmt({:?}, {}, loc={:?})",
             self.expr, self.is_export, self.loc
         )
     }

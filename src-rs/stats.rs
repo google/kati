@@ -17,7 +17,7 @@ limitations under the License.
 //! `kati::stats` implements stats collection and reporting about regions of
 //! execution.
 
-use crate::{flags::FLAGS, symtab::symbol_count};
+use crate::{context::Context, flags::FLAGS};
 use fxhash::{FxHashMap, FxHashSet};
 use parking_lot::Mutex;
 use std::{
@@ -260,14 +260,14 @@ macro_rules! collect_stats_with_slow_report {
 }
 
 /// Report all the statistics to stderr, if `--enable_stat_log` is enabled.
-pub fn report_all_stats() {
+pub fn report_all_stats(ctx: &Context) {
     let all_stats = std::mem::take(&mut *ALL_STATS.lock());
     if FLAGS.enable_stat_logs {
         for stats in all_stats {
             eprintln!("*kati*: {stats}");
             stats.dump_top();
         }
-        eprintln!("*kati*: {} symbols", symbol_count());
+        eprintln!("*kati*: {} symbols", ctx.symtab.symbol_count());
         eprintln!("*kati*: {} find nodes", crate::find::get_node_count());
     }
 }

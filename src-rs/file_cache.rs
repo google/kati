@@ -24,7 +24,7 @@ use anyhow::Result;
 use fxhash::FxHashMap;
 use parking_lot::Mutex;
 
-use crate::file::Makefile;
+use crate::{context::Context, file::Makefile};
 
 static CACHE: LazyLock<Mutex<MakefileCacheManager>> = LazyLock::new(|| {
     Mutex::new(MakefileCacheManager {
@@ -39,19 +39,23 @@ struct MakefileCacheManager {
 }
 
 impl MakefileCacheManager {
-    fn get_makefile(&mut self, filename: &OsStr) -> Result<Option<Arc<Makefile>>> {
+    fn get_makefile(
+        &mut self,
+        filename: &OsStr,
+        ctx: &mut Context,
+    ) -> Result<Option<Arc<Makefile>>> {
         if let Some(mk) = self.cache.get(filename) {
             return Ok(mk.clone());
         }
         let filename = filename.to_os_string();
-        let mk = Makefile::from_file(&filename)?;
+        let mk = Makefile::from_file(&filename, ctx)?;
         self.cache.insert(filename, mk.clone());
         Ok(mk)
     }
 }
 
-pub fn get_makefile(filename: &OsStr) -> Result<Option<Arc<Makefile>>> {
-    CACHE.lock().get_makefile(filename)
+pub fn get_makefile(filename: &OsStr, ctx: &mut Context) -> Result<Option<Arc<Makefile>>> {
+    CACHE.lock().get_makefile(filename, ctx)
 }
 
 pub fn add_extra_file_dep(filename: OsString) {
