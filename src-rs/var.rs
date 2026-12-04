@@ -327,20 +327,18 @@ impl Variable {
         }
         Ok(())
     }
-    pub fn string(&self) -> Result<Cow<'_, [u8]>> {
+    pub fn string(&self, ctx: &Context) -> Result<Cow<'_, [u8]>> {
         Ok(match &self.value {
             InnerVar::Simple(s) => Cow::Borrowed(s.as_slice()),
             InnerVar::Recursive { v: _, orig } => Cow::Borrowed(orig),
             InnerVar::AutoCommand(sym, _) => {
                 error!("$(value {sym:?}) is not implemented yet");
             }
-            InnerVar::ShellStatus => {
-                Cow::Owned(if let Some(status) = SHELL_STATUS.lock().as_ref() {
-                    status.to_string().as_bytes().to_vec()
-                } else {
-                    Vec::new()
-                })
-            }
+            InnerVar::ShellStatus => Cow::Owned(if let Some(status) = ctx.shell_status {
+                status.to_string().as_bytes().to_vec()
+            } else {
+                Vec::new()
+            }),
             InnerVar::VariableNames { name, .. } => Cow::Borrowed(name),
         })
     }
@@ -496,7 +494,7 @@ impl Evaluable for Variable {
                     );
                 }
 
-                if let Some(status) = SHELL_STATUS.lock().as_ref() {
+                if let Some(status) = ctx.shell_status {
                     out.put_slice(format!("{status}").as_bytes());
                 }
             }
@@ -534,12 +532,6 @@ impl Evaluable for Variable {
             InnerVar::VariableNames { .. } => false,
         }
     }
-}
-
-static SHELL_STATUS: LazyLock<Mutex<Option<i32>>> = LazyLock::new(|| Mutex::new(None));
-
-pub fn set_shell_status_var(status: i32) {
-    *SHELL_STATUS.lock() = Some(status)
 }
 
 pub struct Vars(pub Mutex<FxHashMap<Symbol, Var>>);

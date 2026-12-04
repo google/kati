@@ -34,6 +34,7 @@ pub struct Context {
     pub used_undefined_vars: FxHashSet<Symbol>,
     pub used_env_vars: FxHashSet<Symbol>,
     pub makefile_cache: MakefileCacheManager,
+    pub shell_status: Option<i32>,
 }
 
 // This default impl is just because clippy will complain
@@ -54,6 +55,7 @@ impl Context {
             used_undefined_vars: FxHashSet::default(),
             used_env_vars: FxHashSet::default(),
             makefile_cache: MakefileCacheManager::default(),
+            shell_status: None,
         }
     }
     pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {
