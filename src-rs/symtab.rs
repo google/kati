@@ -14,12 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use std::{
-    fmt::{Debug, Display},
-    num::NonZeroUsize,
-    sync::LazyLock,
-    vec,
-};
+use std::{borrow::Cow, num::NonZeroUsize, vec};
 
 use crate::{
     error,
@@ -28,67 +23,13 @@ use crate::{
 use anyhow::Result;
 use bytes::{BufMut, Bytes, BytesMut};
 use fxhash::FxHashMap;
-use parking_lot::Mutex;
 
-static SYMTAB: LazyLock<Mutex<Symtab>> = LazyLock::new(|| Mutex::new(Symtab::new()));
-
-pub static SHELL_SYM: LazyLock<Symbol> = LazyLock::new(|| intern("SHELL"));
-pub static ALLOW_RULES_SYM: LazyLock<Symbol> = LazyLock::new(|| intern(".KATI_ALLOW_RULES"));
-pub static KATI_READONLY_SYM: LazyLock<Symbol> = LazyLock::new(|| intern(".KATI_READONLY"));
-pub static VARIABLES_SYM: LazyLock<Symbol> = LazyLock::new(|| intern(".VARIABLES"));
-pub static KATI_SYMBOLS_SYM: LazyLock<Symbol> = LazyLock::new(|| intern(".KATI_SYMBOLS"));
-pub static MAKEFILE_LIST: LazyLock<Symbol> = LazyLock::new(|| intern("MAKEFILE_LIST"));
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Symbol(NonZeroUsize);
 
-impl Display for Symbol {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let r = SYMTAB.lock();
-        write!(f, "{}", String::from_utf8_lossy(&r.symbols[self.0.get()]))
-    }
-}
-
-impl Debug for Symbol {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let r = SYMTAB.lock();
-        write!(f, "{:?}({})", r.symbols[self.0.get()], self.0.get())
-    }
-}
-
 impl Symbol {
-    pub fn as_bytes(&self) -> Bytes {
-        let r = SYMTAB.lock();
-        r.symbols[self.0.get()].clone()
-    }
-
-    pub fn peek_global_var(&self) -> Option<Var> {
-        let r = SYMTAB.lock();
-        r.symbol_data.get(self.0.get())?.clone()
-    }
-
-    pub fn get_global_var(&self) -> Option<Var> {
-        let v = {
-            let r = SYMTAB.lock();
-            r.symbol_data.get(self.0.get())?.clone()?
-        };
-        match v.read().origin() {
-            VarOrigin::Environment | VarOrigin::EnvironmentOverride => {
-                crate::var::USED_ENV_VARS.lock().insert(*self);
-            }
-            _ => {}
-        }
-        Some(v)
-    }
-
-    pub fn set_global_var(
-        &self,
-        var: Var,
-        is_override: bool,
-        readonly: Option<&mut bool>,
-    ) -> Result<()> {
-        let mut r = SYMTAB.lock();
-        r.set_global_var(self, var, is_override, readonly)
+    pub fn display<'a>(&self, symtab: &'a Symtab) -> Cow<'a, str> {
+        String::from_utf8_lossy(&symtab.symbols[self.0.get()])
     }
 }
 
@@ -98,9 +39,8 @@ pub struct ScopedGlobalVar {
 }
 
 impl ScopedGlobalVar {
-    pub fn new(sym: Symbol, var: Var) -> Result<Self> {
-        let orig = sym.peek_global_var();
-        let mut symtab = SYMTAB.lock();
+    pub fn new(symtab: &mut Symtab, sym: Symbol, var: Var) -> Result<Self> {
+        let orig = symtab.peek_global_var(sym);
         let idx = sym.0.get();
         if idx >= symtab.symbol_data.len() {
             symtab.symbol_data.resize(idx + 1, None);
@@ -108,28 +48,47 @@ impl ScopedGlobalVar {
         symtab.symbol_data[idx] = Some(var);
         Ok(Self { sym, orig })
     }
-}
 
-impl Drop for ScopedGlobalVar {
-    fn drop(&mut self) {
-        let mut r = SYMTAB.lock();
+    pub fn restore(self, symtab: &mut Symtab) {
         let idx = self.sym.0.get();
-        r.symbol_data[idx] = self.orig.clone();
+        symtab.symbol_data[idx] = self.orig;
     }
 }
 
-struct Symtab {
+pub struct Symtab {
     symbols: Vec<Bytes>,
     symbol_data: Vec<Option<Var>>,
     symtab: FxHashMap<Bytes, Symbol>,
+    pub shell_sym: Symbol,
+    pub allow_rules_sym: Symbol,
+    pub kati_readonly_sym: Symbol,
+    pub variables_sym: Symbol,
+    pub kati_symbols_sym: Symbol,
+    pub makefile_list_sym: Symbol,
+    pub posix_sym: Symbol,
+}
+
+// This default impl is just because clippy will complain
+// if we have a fn new() -> Self without a default.
+impl Default for Symtab {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Symtab {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut symtab = Self {
             symbols: vec![Bytes::new()],
             symbol_data: vec![],
             symtab: FxHashMap::default(),
+            shell_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            allow_rules_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            kati_readonly_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            variables_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            kati_symbols_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            makefile_list_sym: Symbol(NonZeroUsize::new(1).unwrap()),
+            posix_sym: Symbol(NonZeroUsize::new(1).unwrap()),
         };
         for i in 1u8..=255 {
             assert!(symtab.symbols.len() == i as usize);
@@ -139,28 +98,36 @@ impl Symtab {
             symtab.symtab.insert(name, sym);
         }
 
+        symtab.shell_sym = symtab.intern("SHELL");
+        symtab.allow_rules_sym = symtab.intern(".KATI_ALLOW_RULES");
+        symtab.kati_readonly_sym = symtab.intern(".KATI_READONLY");
+        symtab.variables_sym = symtab.intern(".VARIABLES");
+        symtab.kati_symbols_sym = symtab.intern(".KATI_SYMBOLS");
+        symtab.makefile_list_sym = symtab.intern("MAKEFILE_LIST");
+        symtab.posix_sym = symtab.intern(".POSIX");
+
         let shell_status_sym = symtab.intern(".SHELLSTATUS");
         symtab
             .set_global_var(
-                &shell_status_sym,
+                shell_status_sym,
                 Variable::new_shell_status_var(),
                 false,
                 None,
             )
             .unwrap();
-        let variables_sym = symtab.intern(".VARIABLES");
+        let variables_sym = symtab.variables_sym;
         symtab
             .set_global_var(
-                &variables_sym,
+                variables_sym,
                 Variable::new_variable_names(b".VARIABLES", true),
                 false,
                 None,
             )
             .unwrap();
-        let symbols_sym = symtab.intern(".KATI_SYMBOLS");
+        let symbols_sym = symtab.kati_symbols_sym;
         symtab
             .set_global_var(
-                &symbols_sym,
+                symbols_sym,
                 Variable::new_variable_names(b".KATI_SYMBOLS", false),
                 false,
                 None,
@@ -170,7 +137,7 @@ impl Symtab {
         symtab
     }
 
-    fn intern<T: Into<Bytes> + AsRef<[u8]>>(&mut self, s: T) -> Symbol {
+    pub fn intern<T: Into<Bytes> + AsRef<[u8]>>(&mut self, s: T) -> Symbol {
         if let [c] = s.as_ref() {
             return Symbol(NonZeroUsize::new(*c as usize).unwrap());
         }
@@ -184,9 +151,28 @@ impl Symtab {
         sym
     }
 
-    fn set_global_var(
+    pub fn as_bytes(&self, sym: Symbol) -> Bytes {
+        self.symbols[sym.0.get()].clone()
+    }
+
+    pub fn peek_global_var(&self, sym: Symbol) -> Option<Var> {
+        self.symbol_data.get(sym.0.get())?.clone()
+    }
+
+    pub fn get_global_var(&self, sym: Symbol) -> Option<Var> {
+        let v = self.symbol_data.get(sym.0.get())?.clone()?;
+        match v.read().origin() {
+            VarOrigin::Environment | VarOrigin::EnvironmentOverride => {
+                crate::var::USED_ENV_VARS.lock().insert(sym);
+            }
+            _ => {}
+        }
+        Some(v)
+    }
+
+    pub fn set_global_var(
         &mut self,
-        sym: &Symbol,
+        sym: Symbol,
         var: Var,
         is_override: bool,
         readonly: Option<&mut bool>,
@@ -201,7 +187,10 @@ impl Symtab {
                 if let Some(readonly) = readonly {
                     *readonly = true;
                 } else {
-                    error!("*** cannot assign to readonly variable: {sym}");
+                    error!(
+                        "*** cannot assign to readonly variable: {}",
+                        sym.display(self)
+                    );
                 }
                 return Ok(());
             } else if let Some(readonly) = readonly {
@@ -223,45 +212,38 @@ impl Symtab {
         *entry = Some(var);
         Ok(())
     }
-}
 
-pub fn intern<T: Into<Bytes> + AsRef<[u8]>>(s: T) -> Symbol {
-    let mut w = SYMTAB.lock();
-    w.intern(s)
-}
-
-pub fn join_symbols(symbols: &[Symbol], sep: &[u8]) -> Bytes {
-    let mut r = BytesMut::new();
-    let mut first = true;
-    for s in symbols {
-        if !first {
-            r.put_slice(sep);
-        } else {
-            first = false;
-        }
-        r.put_slice(&s.as_bytes());
-    }
-    r.freeze()
-}
-
-pub fn get_symbol_names<T: Fn(Var) -> bool>(filter: T) -> Vec<(Symbol, Bytes)> {
-    let s = SYMTAB.lock();
-    s.symbols
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, str)| {
-            let var = s.symbol_data.get(idx)?.clone()?;
-            if !filter(var) {
-                return None;
+    pub fn join_symbols(&self, symbols: &[Symbol], sep: &[u8]) -> Bytes {
+        let mut r = BytesMut::new();
+        let mut first = true;
+        for s in symbols {
+            if !first {
+                r.put_slice(sep);
+            } else {
+                first = false;
             }
-            Some((Symbol(NonZeroUsize::new(idx).unwrap()), str.clone()))
-        })
-        .collect::<Vec<_>>()
-}
+            r.put_slice(&self.as_bytes(*s));
+        }
+        r.freeze()
+    }
 
-pub fn symbol_count() -> usize {
-    let s = SYMTAB.lock();
-    s.symbols.len()
+    pub fn get_symbol_names<T: Fn(Var) -> bool>(&self, filter: T) -> Vec<(Symbol, Bytes)> {
+        self.symbols
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, str)| {
+                let var = self.symbol_data.get(idx)?.clone()?;
+                if !filter(var) {
+                    return None;
+                }
+                Some((Symbol(NonZeroUsize::new(idx).unwrap()), str.clone()))
+            })
+            .collect::<Vec<_>>()
+    }
+
+    pub fn symbol_count(&self) -> usize {
+        self.symbols.len()
+    }
 }
 
 #[cfg(test)]
@@ -270,22 +252,25 @@ mod tests {
 
     #[test]
     fn test_intern() {
-        let sym = intern("foo");
-        let sym2 = intern("bar");
-        let sym3 = intern("foo");
+        let mut symtab = Symtab::new();
+        let sym = symtab.intern("foo");
+        let sym2 = symtab.intern("bar");
+        let sym3 = symtab.intern("foo");
         assert_ne!(sym, sym2);
         assert_eq!(sym, sym3);
     }
 
     #[test]
     fn test_symbol_to_string() {
-        let sym = intern("foo");
-        assert_eq!(sym.to_string(), "foo");
+        let mut symtab = Symtab::new();
+        let sym = symtab.intern("foo");
+        assert_eq!(sym.display(&symtab), "foo");
     }
 
     #[test]
     fn test_single_letter_symbol() {
-        let sym = intern("a");
+        let mut symtab = Symtab::new();
+        let sym = symtab.intern("a");
         assert_eq!(sym.0.get(), 'a' as usize);
     }
 }

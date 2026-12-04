@@ -36,7 +36,8 @@ fn main() -> Result<()> {
         std::process::exit(1);
     };
 
-    let Some(output) = find(&cmd, &fc, &kati::loc::Loc::default())? else {
+    let ctx = kati::context::Context::new();
+    let Some(output) = find(&cmd, &fc, &kati::loc::Loc::default(), &ctx.symtab)? else {
         log::error!("Unable to run command {cmd:?}");
         std::process::exit(1);
     };

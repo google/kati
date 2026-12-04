@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use std::{fmt::Debug, sync::Arc};
 
 use crate::{
+    context::Context,
     dep::DepNode,
     error_loc,
     eval::Evaluator,
@@ -31,7 +32,7 @@ use crate::{
     strutil::{
         Pattern, WordWriter, basename, dirname, find_end_of_line, trim_left_space, word_scanner,
     },
-    symtab::{Symbol, intern},
+    symtab::Symbol,
     var::Variable,
 };
 
@@ -61,12 +62,12 @@ enum AutoCommandVariant {
 }
 
 impl AutoCommandVar {
-    pub fn eval(&self, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
+    pub fn eval(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()> {
         match self.variant {
-            AutoCommandVariant::None => self.eval_impl(ev, out)?,
+            AutoCommandVariant::None => self.eval_impl(ev, ctx, out)?,
             AutoCommandVariant::D => {
                 let mut buf = BytesMut::new();
-                self.eval_impl(ev, &mut buf)?;
+                self.eval_impl(ev, ctx, &mut buf)?;
                 let buf = Bytes::from(buf);
                 let mut ww = WordWriter::new(out);
                 for tok in word_scanner(&buf) {
@@ -76,7 +77,7 @@ impl AutoCommandVar {
             }
             AutoCommandVariant::F => {
                 let mut buf = BytesMut::new();
-                self.eval_impl(ev, &mut buf)?;
+                self.eval_impl(ev, ctx, &mut buf)?;
                 let buf = Bytes::from(buf);
                 let mut ww = WordWriter::new(out);
                 for tok in word_scanner(&buf) {
@@ -87,17 +88,17 @@ impl AutoCommandVar {
         Ok(())
     }
 
-    fn eval_impl(&self, ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
+    fn eval_impl(&self, ev: &mut Evaluator, ctx: &mut Context, out: &mut BytesMut) -> Result<()> {
         let current_dep_node = self.current_dep_node.lock();
         let current_dep_node = current_dep_node.as_ref().unwrap().lock();
 
         match &self.typ {
             AutoCommand::At => {
-                out.put_slice(&current_dep_node.output.as_bytes());
+                out.put_slice(&ctx.symtab.as_bytes(current_dep_node.output));
             }
             AutoCommand::Less => {
                 if let Some(ai) = current_dep_node.actual_inputs.first() {
-                    out.put_slice(&ai.as_bytes());
+                    out.put_slice(&ctx.symtab.as_bytes(*ai));
                 }
             }
             AutoCommand::Hat => {
@@ -105,20 +106,20 @@ impl AutoCommandVar {
                 let mut ww = WordWriter::new(out);
                 for ai in current_dep_node.actual_inputs.iter() {
                     if seen.insert(*ai) {
-                        ww.write(&ai.as_bytes())
+                        ww.write(&ctx.symtab.as_bytes(*ai))
                     }
                 }
             }
             AutoCommand::Plus => {
                 let mut ww = WordWriter::new(out);
                 for ai in current_dep_node.actual_inputs.iter() {
-                    ww.write(&ai.as_bytes())
+                    ww.write(&ctx.symtab.as_bytes(*ai))
                 }
             }
             AutoCommand::Star => {
                 if let Some(output_pattern) = &current_dep_node.output_pattern {
-                    let pat = Pattern::new(output_pattern.as_bytes());
-                    out.put_slice(pat.stem(&current_dep_node.output.as_bytes()))
+                    let pat = Pattern::new(ctx.symtab.as_bytes(*output_pattern));
+                    out.put_slice(pat.stem(&ctx.symtab.as_bytes(current_dep_node.output)))
                 }
             }
             AutoCommand::Question { found_new_inputs } => {
@@ -135,23 +136,24 @@ impl AutoCommandVar {
                         ww.write(b"KATI_NEW_INPUTS=$(find");
                         for ai in current_dep_node.actual_inputs.iter() {
                             if seen.insert(*ai) {
-                                ww.write(&ai.as_bytes());
+                                ww.write(&ctx.symtab.as_bytes(*ai));
                             }
                         }
                         ww.write(b"$(test -e");
-                        ww.write(&current_dep_node.output.as_bytes());
+                        ww.write(&ctx.symtab.as_bytes(current_dep_node.output));
                         ww.write(b"&& echo -newer");
-                        ww.write(&current_dep_node.output.as_bytes());
+                        ww.write(&ctx.symtab.as_bytes(current_dep_node.output));
                         ww.write(b")) && export KATI_NEW_INPUTS");
                         ev.delayed_output_commands.push(def.freeze());
                         *found_new_inputs.lock() = true;
                     }
                 } else {
                     let mut ww = WordWriter::new(out);
-                    let target_age =
-                        ExecStatus::Timestamp(get_timestamp(&current_dep_node.output.as_bytes())?);
+                    let target_age = ExecStatus::Timestamp(get_timestamp(
+                        &ctx.symtab.as_bytes(current_dep_node.output),
+                    )?);
                     for ai in current_dep_node.actual_inputs.iter() {
-                        let ai_str = ai.as_bytes();
+                        let ai_str = ctx.symtab.as_bytes(*ai);
                         if seen.insert(*ai)
                             && ExecStatus::Timestamp(get_timestamp(&ai_str)?) > target_age
                         {
@@ -162,9 +164,10 @@ impl AutoCommandVar {
             }
             AutoCommand::NotImplemented => {
                 error_loc!(
+                    &ctx.symtab,
                     ev.loc.as_ref(),
                     "Automatic variable `${}' isn't supported yet",
-                    self.sym
+                    self.sym.display(&ctx.symtab)
                 );
             }
         }
@@ -174,7 +177,7 @@ impl AutoCommandVar {
 
 impl Debug for AutoCommandVar {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AutoVar({})", self.sym)
+        write!(f, "AutoVar({:?})", self.sym)
     }
 }
 
@@ -215,27 +218,27 @@ pub struct CommandEvaluator<'a> {
 }
 
 impl<'a> CommandEvaluator<'a> {
-    pub fn new(ev: &'a mut Evaluator) -> Result<Self> {
+    pub fn new(ev: &'a mut Evaluator, ctx: &mut Context) -> Result<Self> {
         let found_new_inputs = Arc::new(Mutex::new(false));
         let mut ret = Self {
             ev,
             current_dep_node: Arc::new(Mutex::new(None)),
             found_new_inputs: found_new_inputs.clone(),
         };
-        ret.register_autocommand('@', AutoCommand::At)?;
-        ret.register_autocommand('<', AutoCommand::Less)?;
-        ret.register_autocommand('^', AutoCommand::Hat)?;
-        ret.register_autocommand('+', AutoCommand::Plus)?;
-        ret.register_autocommand('*', AutoCommand::Star)?;
-        ret.register_autocommand('?', AutoCommand::Question { found_new_inputs })?;
+        ret.register_autocommand('@', AutoCommand::At, ctx)?;
+        ret.register_autocommand('<', AutoCommand::Less, ctx)?;
+        ret.register_autocommand('^', AutoCommand::Hat, ctx)?;
+        ret.register_autocommand('+', AutoCommand::Plus, ctx)?;
+        ret.register_autocommand('*', AutoCommand::Star, ctx)?;
+        ret.register_autocommand('?', AutoCommand::Question { found_new_inputs }, ctx)?;
         // TODO: Implement them.
-        ret.register_autocommand('%', AutoCommand::NotImplemented)?;
-        ret.register_autocommand('|', AutoCommand::NotImplemented)?;
+        ret.register_autocommand('%', AutoCommand::NotImplemented, ctx)?;
+        ret.register_autocommand('|', AutoCommand::NotImplemented, ctx)?;
         Ok(ret)
     }
 
-    fn register_autocommand(&mut self, c: char, a: AutoCommand) -> Result<()> {
-        let sym = intern(c.to_string());
+    fn register_autocommand(&mut self, c: char, a: AutoCommand, ctx: &mut Context) -> Result<()> {
+        let sym = ctx.symtab.intern(c.to_string());
         let v = Variable::new_autocommand(
             sym,
             AutoCommandVar {
@@ -245,8 +248,8 @@ impl<'a> CommandEvaluator<'a> {
                 current_dep_node: self.current_dep_node.clone(),
             },
         );
-        sym.set_global_var(v, false, None)?;
-        let sym = intern(format!("{c}D"));
+        ctx.symtab.set_global_var(sym, v, false, None)?;
+        let sym = ctx.symtab.intern(format!("{c}D"));
         let v = Variable::new_autocommand(
             sym,
             AutoCommandVar {
@@ -256,8 +259,8 @@ impl<'a> CommandEvaluator<'a> {
                 current_dep_node: self.current_dep_node.clone(),
             },
         );
-        sym.set_global_var(v, false, None)?;
-        let sym = intern(format!("{c}F"));
+        ctx.symtab.set_global_var(sym, v, false, None)?;
+        let sym = ctx.symtab.intern(format!("{c}F"));
         let v = Variable::new_autocommand(
             sym,
             AutoCommandVar {
@@ -267,11 +270,11 @@ impl<'a> CommandEvaluator<'a> {
                 current_dep_node: self.current_dep_node.clone(),
             },
         );
-        sym.set_global_var(v, false, None)?;
+        ctx.symtab.set_global_var(sym, v, false, None)?;
         Ok(())
     }
 
-    pub fn eval(&mut self, n: &Arc<Mutex<DepNode>>) -> Result<Vec<Command>> {
+    pub fn eval(&mut self, n: &Arc<Mutex<DepNode>>, ctx: &mut Context) -> Result<Vec<Command>> {
         let mut result: Vec<Command> = Vec::new();
         let node_cmds;
         let node_output;
@@ -290,7 +293,7 @@ impl<'a> CommandEvaluator<'a> {
         *self.found_new_inputs.lock() = false;
         for v in node_cmds {
             self.ev.loc = v.loc();
-            let cmds_buf = v.eval_to_buf(self.ev)?;
+            let cmds_buf = v.eval_to_buf(self.ev, ctx)?;
             let mut cmds = cmds_buf;
             let mut global_echo = !FLAGS.is_silent_mode;
             let mut global_ignore_error = false;

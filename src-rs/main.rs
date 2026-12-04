@@ -46,9 +46,10 @@ use kati::loc::Loc;
 use kati::stmt::Stmt;
 use kati::var::{VarOrigin, Variable};
 
+use kati::context::Context;
 use kati::eval::Evaluator;
 use kati::flags::FLAGS;
-use kati::symtab::{Symbol, intern, join_symbols};
+use kati::symtab::Symbol;
 use kati::timeutil::ScopedTimeReporter;
 
 #[cfg(all(not(feature = "gperf"), target_os = "linux"))]
@@ -60,7 +61,7 @@ use tikv_jemallocator::Jemalloc;
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
 
-fn read_bootstrap_makefile(targets: &[Symbol]) -> Result<Vec<Stmt>> {
+fn read_bootstrap_makefile(targets: &[Symbol], ctx: &mut Context) -> Result<Vec<Stmt>> {
     let mut bootstrap = BytesMut::new();
     bootstrap.put_slice(b"CC?=cc\n");
     if cfg!(target_os = "macos") {
@@ -94,24 +95,35 @@ fn read_bootstrap_makefile(targets: &[Symbol]) -> Result<Vec<Stmt>> {
         bootstrap.put_u8(b'\n');
     }
     bootstrap.put_slice(b"MAKECMDGOALS?=");
-    bootstrap.put(join_symbols(targets, b" "));
+    bootstrap.put(ctx.symtab.join_symbols(targets, b" "));
     bootstrap.put_u8(b'\n');
 
     bootstrap.put_slice(b"CURDIR:=");
     bootstrap.put_slice(std::env::current_dir()?.as_os_str().as_bytes());
     bootstrap.put_u8(b'\n');
 
+    let bootstrap_sym = ctx.symtab.intern("*bootstrap*");
     kati::parser::parse_buf(
         &bootstrap.freeze(),
         Loc {
-            filename: intern("*bootstrap*"),
+            filename: Some(bootstrap_sym),
             line: 0,
         },
+        ctx,
     )
 }
 
-fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<i32> {
+fn run(
+    ctx: &mut Context,
+    targets: &[Bytes],
+    cl_vars: &Vec<Bytes>,
+    orig_args: OsString,
+) -> Result<i32> {
     let start_time = std::time::SystemTime::now();
+    let targets: Vec<Symbol> = targets
+        .iter()
+        .map(|t| ctx.symtab.intern(t.clone()))
+        .collect();
 
     if FLAGS.generate_ninja && (FLAGS.regen || FLAGS.dump_kati_stamp) {
         let _tr = ScopedTimeReporter::new("regen_check_time");
@@ -131,7 +143,9 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
     let mut makefile_list = BytesMut::new();
     makefile_list.put_u8(b' ');
     makefile_list.put_slice(FLAGS.makefile.lock().clone().unwrap().as_bytes());
-    intern("MAKEFILE_LIST").set_global_var(
+    let makefile_list_sym = ctx.symtab.makefile_list_sym;
+    ctx.symtab.set_global_var(
+        makefile_list_sym,
         Variable::with_simple_string(
             makefile_list.freeze(),
             VarOrigin::File,
@@ -144,14 +158,16 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
     for (k, v) in std::env::vars_os() {
         let v = Bytes::from(v.as_bytes().to_vec());
         let val = Arc::new(Value::Literal(None, v.clone()));
-        intern(k.as_bytes().to_vec()).set_global_var(
+        let sym = ctx.symtab.intern(k.as_bytes().to_vec());
+        ctx.symtab.set_global_var(
+            sym,
             Variable::new_recursive(val, VarOrigin::Environment, ev.current_frame_opt(), None, v),
             false,
             None,
         )?;
     }
 
-    let bootstrap_asts = read_bootstrap_makefile(targets)?;
+    let bootstrap_asts = read_bootstrap_makefile(&targets, ctx)?;
 
     {
         let _frame = ev.enter(
@@ -162,7 +178,7 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
         ev.in_bootstrap();
         for stmt in bootstrap_asts.iter() {
             log!("{stmt:?}");
-            stmt.eval(&mut ev)?;
+            stmt.eval(&mut ev, ctx)?;
         }
     }
 
@@ -173,16 +189,18 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
             Loc::default(),
         );
         ev.in_command_line();
+        let bootstrap_sym = ctx.symtab.intern("*bootstrap*");
         for l in cl_vars {
             let asts = kati::parser::parse_buf(
                 l,
                 Loc {
-                    filename: intern("*bootstrap*"),
+                    filename: Some(bootstrap_sym),
                     line: 0,
                 },
+                ctx,
             )?;
             assert!(asts.len() == 1);
-            asts[0].eval(&mut ev)?;
+            asts[0].eval(&mut ev, ctx)?;
         }
     }
     ev.in_toplevel_makefile();
@@ -201,12 +219,12 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
             Bytes::from(makefile.as_bytes().to_vec()),
             Loc::default(),
         );
-        let Some(mk) = kati::file_cache::get_makefile(&makefile)? else {
+        let Some(mk) = kati::file_cache::get_makefile(&makefile, ctx)? else {
             bail!("makefile not found")
         };
         for stmt in mk.stmts.iter() {
             log!("{stmt:?}");
-            stmt.eval(&mut ev)?;
+            stmt.eval(&mut ev, ctx)?;
         }
     }
 
@@ -222,7 +240,7 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("make dep time");
-        nodes = make_dep(&mut ev, targets.to_owned())?;
+        nodes = make_dep(&mut ev, ctx, targets)?;
     }
 
     if FLAGS.is_syntax_check_only {
@@ -236,33 +254,37 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("generate ninja time");
-        generate_ninja(&nodes, &mut ev, orig_args.as_bytes(), start_time)?;
+        generate_ninja(&nodes, &mut ev, ctx, orig_args.as_bytes(), start_time)?;
         ev.finish()?;
         return Ok(0);
     }
 
     for (name, export) in ev.exports.clone() {
         if export {
-            let value = if let Some(v) = ev.lookup_var(name)? {
-                v.read().eval_to_buf(&mut ev)?
+            let value = if let Some(v) = ev.lookup_var(name, &ctx.symtab)? {
+                v.read().eval_to_buf(&mut ev, ctx)?
             } else {
                 Bytes::new()
             };
-            log!("setenv({name}, {})", String::from_utf8_lossy(&value));
+            log!(
+                "setenv({}, {})",
+                name.display(&ctx.symtab),
+                String::from_utf8_lossy(&value)
+            );
             // SAFETY: we're single threaded here. If that changes, we could pass the
             // expected environment to the children explicitly.
             unsafe {
                 std::env::set_var(
-                    OsStr::from_bytes(&name.as_bytes()),
+                    OsStr::from_bytes(&ctx.symtab.as_bytes(name)),
                     OsStr::from_bytes(&value),
                 );
             }
         } else {
-            log!("unsetenv({name})");
+            log!("unsetenv({})", name.display(&ctx.symtab));
             // SAFETY: we're single threaded here. If that changes, we could pass the
             // expected environment to the children explicitly.
             unsafe {
-                std::env::remove_var(OsStr::from_bytes(&name.as_bytes()));
+                std::env::remove_var(OsStr::from_bytes(&ctx.symtab.as_bytes(name)));
             }
         }
     }
@@ -274,7 +296,7 @@ fn run(targets: &[Symbol], cl_vars: &Vec<Bytes>, orig_args: OsString) -> Result<
             Loc::default(),
         );
         let _tr = ScopedTimeReporter::new("exec time");
-        kati::exec::exec(nodes, &mut ev)?;
+        kati::exec::exec(nodes, &mut ev, ctx)?;
     }
 
     ev.finish()?;
@@ -368,7 +390,8 @@ fn main() {
         eprintln!("*** No targets specified and no makefile found.");
         std::process::exit(1);
     }
-    let ret = match run(&FLAGS.targets, &FLAGS.cl_vars, orig_args) {
+    let mut ctx = Context::new();
+    let ret = match run(&mut ctx, &FLAGS.targets, &FLAGS.cl_vars, orig_args) {
         Ok(ret) => ret,
         Err(err) => {
             for cause in err.chain() {
@@ -386,6 +409,6 @@ fn main() {
             HEAP_PROFILER.lock().unwrap().stop().unwrap();
         }
     }
-    kati::stats::report_all_stats();
+    kati::stats::report_all_stats(&ctx);
     std::process::exit(ret);
 }

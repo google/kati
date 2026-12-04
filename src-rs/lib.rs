@@ -25,6 +25,7 @@ limitations under the License.
 use strutil::trim_prefix_str;
 
 pub mod command;
+pub mod context;
 pub mod dep;
 pub mod eval;
 pub mod exec;
@@ -90,24 +91,24 @@ macro_rules! error {
 
 #[macro_export]
 macro_rules! warn_loc {
-    ($loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
-        $crate::color_warn_log($loc, format!($fmt, $($($arg)*)?))
+    ($symtab:expr, $loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
+        $crate::color_warn_log($symtab, $loc, format!($fmt, $($($arg)*)?))
     };
 }
 
 #[macro_export]
 macro_rules! kati_warn_loc {
-    ($loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
+    ($symtab:expr, $loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
         if $crate::flags::FLAGS.enable_kati_warnings {
-            $crate::color_warn_log($loc, format!($fmt, $($($arg)*)?))
+            $crate::color_warn_log($symtab, $loc, format!($fmt, $($($arg)*)?))
         }
     };
 }
 
 #[macro_export]
 macro_rules! error_loc {
-    ($loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
-        return Err($crate::color_error_log($loc, format!($fmt, $($($arg)*)?)))
+    ($symtab:expr, $loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
+        return Err($crate::color_error_log($symtab, $loc, format!($fmt, $($($arg)*)?)))
     };
 }
 
@@ -116,10 +117,15 @@ const RESET: &str = "\x1b[0m";
 const MAGENTA: &str = "\x1b[35m";
 const RED: &str = "\x1b[31m";
 
-fn color_error_log(loc: Option<&crate::loc::Loc>, msg: String) -> anyhow::Error {
+fn color_error_log(
+    symtab: &crate::symtab::Symtab,
+    loc: Option<&crate::loc::Loc>,
+    msg: String,
+) -> anyhow::Error {
     let Some(loc) = loc else {
         return anyhow::format_err!("{msg}");
     };
+    let loc = loc.display(symtab);
 
     if crate::flags::FLAGS.color_warnings {
         let filtered = trim_prefix_str(&msg, "*** ");
@@ -130,11 +136,12 @@ fn color_error_log(loc: Option<&crate::loc::Loc>, msg: String) -> anyhow::Error 
     }
 }
 
-fn color_warn_log(loc: Option<&crate::loc::Loc>, msg: String) {
+fn color_warn_log(symtab: &crate::symtab::Symtab, loc: Option<&crate::loc::Loc>, msg: String) {
     let Some(loc) = loc else {
         eprintln!("{msg}");
         return;
     };
+    let loc = loc.display(symtab);
 
     if crate::flags::FLAGS.color_warnings {
         let mut filtered = trim_prefix_str(&msg, "*warning*: ");
