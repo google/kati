@@ -45,7 +45,7 @@ use crate::{
         has_path_prefix, is_space_byte, normalize_path, trim_left_space, trim_space, word_scanner,
     },
     symtab::{ScopedGlobalVar, Symtab},
-    var::{Var, VarOrigin, Variable, set_shell_status_var},
+    var::{Var, VarOrigin, Variable},
     warn_loc,
 };
 
@@ -741,7 +741,7 @@ fn value_func(
     let Some(var) = ev.lookup_var(sym, ctx)? else {
         return Ok(());
     };
-    out.put_slice(&var.read().string()?);
+    out.put_slice(&var.read().string(ctx)?);
     Ok(())
 }
 
@@ -918,7 +918,7 @@ fn shell_func(
             loc,
         })
     }
-    set_shell_status_var(exit_code);
+    ctx.shell_status = Some(exit_code);
     Ok(())
 }
 
@@ -947,7 +947,7 @@ fn shell_no_rerun_func(
 
     let (exit_code, output, _) = shell_func_impl(&shell, shellflag, &cmd, &loc, &ctx.symtab)?;
     out.put_slice(&output);
-    set_shell_status_var(exit_code);
+    ctx.shell_status = Some(exit_code);
     Ok(())
 }
 

@@ -823,7 +823,7 @@ impl Evaluator {
                 if let Some(v) = self.lookup_var_in_current_scope(lhs, ctx)? {
                     let v = v.read();
                     v.used(self, &ctx.symtab, &lhs)?;
-                    v.string()?.is_empty() == (stmt.op == CondOp::Ifndef)
+                    v.string(ctx)?.is_empty() == (stmt.op == CondOp::Ifndef)
                 } else {
                     stmt.op == CondOp::Ifndef
                 }
