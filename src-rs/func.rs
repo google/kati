@@ -1570,7 +1570,7 @@ fn extra_file_deps_func(
                     fname.to_string_lossy()
                 );
             }
-            add_extra_file_dep(fname.to_os_string());
+            add_extra_file_dep(fname.to_os_string(), ctx);
         }
     }
     Ok(())

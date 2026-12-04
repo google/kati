@@ -17,6 +17,7 @@ limitations under the License.
 use fxhash::{FxHashMap, FxHashSet};
 
 use crate::{
+    file_cache::MakefileCacheManager,
     fileutil::GlobCache,
     func::{CommandResult, FUNC_INFO, FuncInfo},
     symtab::{Symbol, Symtab},
@@ -32,6 +33,7 @@ pub struct Context {
     pub command_results: Vec<CommandResult>,
     pub used_undefined_vars: FxHashSet<Symbol>,
     pub used_env_vars: FxHashSet<Symbol>,
+    pub makefile_cache: MakefileCacheManager,
 }
 
 // This default impl is just because clippy will complain
@@ -51,6 +53,7 @@ impl Context {
             command_results: Vec::new(),
             used_undefined_vars: FxHashSet::default(),
             used_env_vars: FxHashSet::default(),
+            makefile_cache: MakefileCacheManager::default(),
         }
     }
     pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {

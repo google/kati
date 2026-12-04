@@ -777,7 +777,7 @@ impl<'a> NinjaGenerator<'a> {
 
             dump_systemtime(&mut out, &self.start_time)?;
 
-            let makefiles = file_cache::get_all_filenames();
+            let makefiles = file_cache::get_all_filenames(self.ctx);
             dump_usize(&mut out, makefiles.len() + 1)?;
             dump_string(&mut out, self.kati_binary.as_bytes())?;
             let kati_binary_ts = std::fs::metadata(&self.kati_binary)
