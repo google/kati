@@ -19,11 +19,7 @@ use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt, sync::Arc, time::System
 use anyhow::Result;
 use bytes::Bytes;
 
-use crate::{
-    parser::parse_file,
-    stmt::Stmt,
-    symtab::{Symbol, intern},
-};
+use crate::{context::Context, parser::parse_file, stmt::Stmt, symtab::Symbol};
 
 pub struct Makefile {
     pub filename: Symbol,
@@ -32,7 +28,7 @@ pub struct Makefile {
 }
 
 impl Makefile {
-    pub fn from_file(filename: &OsStr) -> Result<Option<Arc<Makefile>>> {
+    pub fn from_file(ctx: &mut Context, filename: &OsStr) -> Result<Option<Arc<Makefile>>> {
         let mut file = match std::fs::File::open(filename) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -43,8 +39,8 @@ impl Makefile {
         file.read_to_end(&mut buf)?;
         let buf = Bytes::from(buf);
 
-        let filename = intern(filename.as_bytes().to_vec());
-        let stmts = parse_file(&buf, filename)?;
+        let filename = ctx.symtab.intern(filename.as_bytes().to_vec());
+        let stmts = parse_file(ctx, &buf, filename)?;
 
         Ok(Some(Arc::new(Makefile {
             filename,

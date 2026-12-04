@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 
 use crate::{
     command::CommandEvaluator,
+    context::Context,
     dep::{DepNode, NamedDepNode},
     error,
     eval::{Evaluator, FrameType},
@@ -58,6 +59,7 @@ impl PartialOrd for ExecStatus {
 
 struct Executor<'a> {
     ce: CommandEvaluator<'a>,
+    ctx: &'a mut Context,
     done: HashMap<Symbol, ExecStatus>,
     shell: Bytes,
     shellflag: &'static [u8],
@@ -65,11 +67,12 @@ struct Executor<'a> {
 }
 
 impl<'a> Executor<'a> {
-    fn new(ev: &'a mut Evaluator) -> Result<Self> {
-        let shell = ev.get_shell()?;
+    fn new(ctx: &'a mut Context, ev: &'a mut Evaluator) -> Result<Self> {
+        let shell = ev.get_shell(ctx)?;
         let shellflag = ev.get_shell_flag();
         Ok(Executor {
-            ce: CommandEvaluator::new(ev)?,
+            ce: CommandEvaluator::new(ctx, ev)?,
+            ctx,
             done: HashMap::new(),
             shell,
             shellflag,
@@ -83,13 +86,13 @@ impl<'a> Executor<'a> {
         needed_by: Option<&[u8]>,
     ) -> Result<ExecStatus> {
         let output = n.lock().output;
-        let output_str = output.as_bytes();
+        let output_str = self.ctx.symtab.as_bytes(output);
         if let Some(found) = self.done.get(&output) {
             if found == &ExecStatus::Processing {
                 warn!(
                     "Circular {} <- {} dependency dropped.",
                     String::from_utf8_lossy(needed_by.unwrap_or(b"(null)")),
-                    output
+                    output.display(&self.ctx.symtab)
                 )
             }
             return Ok(*found);
@@ -105,25 +108,30 @@ impl<'a> Executor<'a> {
         let output_ts = ExecStatus::Timestamp(output_timestamp);
 
         log!(
-            "ExecNode: {output} for {}",
+            "ExecNode: {} for {}",
+            output.display(&self.ctx.symtab),
             String::from_utf8_lossy(needed_by.unwrap_or(b"(null)"))
         );
 
         if !n.lock().has_rule && output_timestamp.is_none() && !n.lock().is_phony {
             if let Some(needed_by) = needed_by {
                 error!(
-                    "*** No rule to make target '{output}', needed by '{}'.",
+                    "*** No rule to make target '{}', needed by '{}'.",
+                    output.display(&self.ctx.symtab),
                     String::from_utf8_lossy(needed_by)
                 );
             } else {
-                error!("*** No rule to make target '{output}'");
+                error!(
+                    "*** No rule to make target '{}'",
+                    output.display(&self.ctx.symtab)
+                );
             }
         }
 
         let mut latest = ExecStatus::Processing;
         let order_onlys = n.lock().order_onlys.clone();
         for (_, d) in order_onlys {
-            let dep_out = d.lock().output.as_bytes();
+            let dep_out = self.ctx.symtab.as_bytes(d.lock().output);
             if std::fs::exists(OsStr::from_bytes(&dep_out))? {
                 continue;
             }
@@ -146,7 +154,7 @@ impl<'a> Executor<'a> {
             return Ok(output_ts);
         }
 
-        let commands = self.ce.eval(n)?;
+        let commands = self.ce.eval(self.ctx, n)?;
         for command in commands {
             self.num_commands += 1;
             if command.echo {
@@ -164,13 +172,13 @@ impl<'a> Executor<'a> {
                     if command.ignore_error {
                         eprintln!(
                             "[{}] Error {} (ignored)",
-                            command.output,
+                            command.output.display(&self.ctx.symtab),
                             status.code().unwrap_or(1)
                         )
                     } else {
                         error!(
                             "*** [{}] Error {}",
-                            command.output,
+                            command.output.display(&self.ctx.symtab),
                             status.code().unwrap_or(1)
                         );
                     }
@@ -183,14 +191,17 @@ impl<'a> Executor<'a> {
     }
 }
 
-pub fn exec(roots: Vec<NamedDepNode>, ev: &mut Evaluator) -> Result<()> {
-    let mut executor = Executor::new(ev)?;
+pub fn exec(ctx: &mut Context, roots: Vec<NamedDepNode>, ev: &mut Evaluator) -> Result<()> {
+    let mut executor = Executor::new(ctx, ev)?;
     for (_sym, root) in &roots {
         executor.exec_node(root, None)?;
     }
     if executor.num_commands == 0 {
         for (sym, _) in roots {
-            println!("kati: Nothing to be done for `{sym}'.")
+            println!(
+                "kati: Nothing to be done for `{}'.",
+                sym.display(&executor.ctx.symtab)
+            )
         }
     }
     Ok(())

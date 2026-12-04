@@ -35,17 +35,18 @@ use crate::{
     loc::Loc,
     log,
     strutil::{WordWriter, basename, concat_dir, has_word, normalize_path, trim_left_space},
+    symtab::Symtab,
     warn,
 };
 
 static NODE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 macro_rules! find_warn_loc {
-    ($loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
+    ($symtab:expr, $loc:expr, $fmt:expr $(, $($arg:tt)*)?) => {
         if FLAGS.werror_find_emulator {
-            crate::error_loc!($loc, $fmt, $($($arg)*)?)
+            crate::error_loc!($symtab, $loc, $fmt, $($($arg)*)?)
         } else {
-            crate::warn_loc!($loc, $fmt, $($($arg)*)?)
+            crate::warn_loc!($symtab, $loc, $fmt, $($($arg)*)?)
         }
     };
 }
@@ -346,10 +347,12 @@ impl DirentNode {
             _ => true,
         }
     }
+    #[expect(clippy::too_many_arguments)]
     fn run_find(
         self: &Arc<Self>,
         fc: &FindCommand,
         loc: &Loc,
+        symtab: &Symtab,
         d: i32,
         path: &mut Vec<u8>,
         cur_read_dirs: &Arc<Mutex<HashMap<DirentNodeKey, Vec<u8>>>>,
@@ -364,6 +367,7 @@ impl DirentNode {
                 let srdt = ScopedReadDirTracker::new(self, path, cur_read_dirs);
                 if let Some(conflicted) = &srdt.conflicted {
                     find_warn_loc!(
+                        symtab,
                         Some(loc),
                         "FindEmulator: find: File system loop detected; {:?} is part of the same file system loop as {:?}.",
                         String::from_utf8_lossy(path),
@@ -403,7 +407,7 @@ impl DirentNode {
                             path.push(b'/');
                         }
                         path.extend_from_slice(c.base.as_bytes());
-                        if !c.run_find(fc, loc, d + 1, path, cur_read_dirs, out)? {
+                        if !c.run_find(fc, loc, symtab, d + 1, path, cur_read_dirs, out)? {
                             return Ok(false);
                         }
                         path.truncate(orig_path_size);
@@ -437,7 +441,7 @@ impl DirentNode {
                             path.push(b'/');
                         }
                         path.extend_from_slice(c.base.as_bytes());
-                        if !c.run_find(fc, loc, d + 1, path, cur_read_dirs, out)? {
+                        if !c.run_find(fc, loc, symtab, d + 1, path, cur_read_dirs, out)? {
                             return Ok(false);
                         }
                         path.truncate(orig_path_size);
@@ -448,7 +452,7 @@ impl DirentNode {
                             path.push(b'/');
                         }
                         path.extend_from_slice(c.base.as_bytes());
-                        if !c.run_find(fc, loc, d + 1, path, cur_read_dirs, out)? {
+                        if !c.run_find(fc, loc, symtab, d + 1, path, cur_read_dirs, out)? {
                             return Ok(false);
                         }
                         path.truncate(orig_path_size);
@@ -456,7 +460,9 @@ impl DirentNode {
                 }
                 Ok(true)
             }
-            Some(NodeType::Symlink { to }) => to.run_find(fc, loc, d, path, cur_read_dirs, out),
+            Some(NodeType::Symlink { to }) => {
+                to.run_find(fc, loc, symtab, d, path, cur_read_dirs, out)
+            }
             Some(NodeType::SymlinkError { err }) => {
                 if err.kind() == std::io::ErrorKind::NotFound {
                     self.print_if_necessary(fc, path, FileType::Symlink, d, out);
@@ -465,6 +471,7 @@ impl DirentNode {
 
                 if fc.typ != Some(FindCommandType::FindLeaves) {
                     find_warn_loc!(
+                        symtab,
                         Some(loc),
                         "FindEmulator: find: {:?}: {err}",
                         String::from_utf8_lossy(path),
@@ -1150,6 +1157,7 @@ impl FindEmulator {
         cmd: &Bytes,
         fc: &FindCommand,
         loc: &Loc,
+        symtab: &Symtab,
         out: &mut BytesMut,
     ) -> Result<bool> {
         if let Some(chdir) = &fc.chdir
@@ -1185,6 +1193,7 @@ impl FindEmulator {
                 }
                 if !fc.redirect_to_devnull {
                     find_warn_loc!(
+                        symtab,
                         Some(loc),
                         "FindEmulator: cd: {}: No such file or directory",
                         String::from_utf8_lossy(chdir)
@@ -1215,6 +1224,7 @@ impl FindEmulator {
                 }
                 if !fc.redirect_to_devnull {
                     find_warn_loc!(
+                        symtab,
                         Some(loc),
                         "FindEmulator: find: \"{}\": No such file or directory",
                         String::from_utf8_lossy(&fullpath)
@@ -1228,7 +1238,7 @@ impl FindEmulator {
 
             for (mut path, base) in bases {
                 let cur_read_dirs = Arc::new(Mutex::new(HashMap::new()));
-                if !base.run_find(fc, loc, 0, &mut path, &cur_read_dirs, &mut results)? {
+                if !base.run_find(fc, loc, symtab, 0, &mut path, &cur_read_dirs, &mut results)? {
                     log!(
                         "FindEmulator: RunFind failed: {}",
                         String::from_utf8_lossy(cmd)
@@ -1348,9 +1358,9 @@ pub fn parse(cmd: &Bytes) -> Result<Option<FindCommand>> {
 
 static FIND_EMULATOR: LazyLock<FindEmulator> = LazyLock::new(FindEmulator::new);
 
-pub fn find(cmd: &Bytes, fc: &FindCommand, loc: &Loc) -> Result<Option<Bytes>> {
+pub fn find(cmd: &Bytes, fc: &FindCommand, loc: &Loc, symtab: &Symtab) -> Result<Option<Bytes>> {
     let mut out = BytesMut::new();
-    if !FIND_EMULATOR.handle_find(cmd, fc, loc, &mut out)? {
+    if !FIND_EMULATOR.handle_find(cmd, fc, loc, symtab, &mut out)? {
         return Ok(None);
     }
     Ok(Some(out.freeze()))

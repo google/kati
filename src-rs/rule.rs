@@ -21,11 +21,12 @@ use anyhow::Result;
 use bytes::Bytes;
 use memchr::memchr;
 
+use crate::context::Context;
 use crate::expr::Value;
 use crate::loc::Loc;
 use crate::stmt::{RuleSep, RuleStmt};
 use crate::strutil::{Pattern, trim_leading_curdir, word_scanner};
-use crate::symtab::{Symbol, intern};
+use crate::symtab::Symbol;
 use crate::{error_loc, warn_loc};
 
 #[derive(Clone)]
@@ -58,14 +59,16 @@ impl Rule {
         }
     }
 
-    fn parse_inputs(&mut self, inputs_str: &Bytes) {
+    fn parse_inputs(&mut self, ctx: &mut Context, inputs_str: &Bytes) {
         let mut is_order_only = false;
         for input in word_scanner(inputs_str) {
             if input == b"|" {
                 is_order_only = true;
                 continue;
             }
-            let input_sym = intern(inputs_str.slice_ref(trim_leading_curdir(input)));
+            let input_sym = ctx
+                .symtab
+                .intern(inputs_str.slice_ref(trim_leading_curdir(input)));
             if is_order_only {
                 self.order_only_inputs.push(input_sym);
             } else {
@@ -76,6 +79,7 @@ impl Rule {
 
     pub fn parse_prerequisites(
         &mut self,
+        ctx: &mut Context,
         line: &Bytes,
         separator_pos: Option<usize>,
         rule_stmt: &RuleStmt,
@@ -98,13 +102,14 @@ impl Rule {
 
         let Some(separator_pos) = memchr(b':', &prereq_string) else {
             // Simple prerequisites
-            self.parse_inputs(&prereq_string);
+            self.parse_inputs(ctx, &prereq_string);
             return Ok(());
         };
 
         // Static pattern rule.
         if !self.output_patterns.is_empty() {
             error_loc!(
+                &ctx.symtab,
                 Some(&self.loc),
                 "*** mixed implicit and normal rules: deprecated syntax"
             );
@@ -123,26 +128,36 @@ impl Rule {
             let target_pattern = target_prereq.slice_ref(trim_leading_curdir(target_pattern));
             let pat = Pattern::new(target_pattern.clone());
             for target in &self.outputs {
-                if !pat.matches(&target.as_bytes()) {
+                if !pat.matches(&ctx.symtab.as_bytes(*target)) {
                     warn_loc!(
+                        &ctx.symtab,
                         Some(&self.loc),
-                        "target `{target}' doesn't match the target pattern",
+                        "target `{}' doesn't match the target pattern",
+                        target.display(&ctx.symtab),
                     );
                 }
             }
-            self.output_patterns.push(intern(target_pattern));
+            self.output_patterns.push(ctx.symtab.intern(target_pattern));
         }
 
         if self.output_patterns.is_empty() {
-            error_loc!(Some(&self.loc), "*** missing target pattern.");
+            error_loc!(&ctx.symtab, Some(&self.loc), "*** missing target pattern.");
         }
         if self.output_patterns.len() > 1 {
-            error_loc!(Some(&self.loc), "*** multiple target patterns.");
+            error_loc!(
+                &ctx.symtab,
+                Some(&self.loc),
+                "*** multiple target patterns."
+            );
         }
-        if !is_pattern_rule(&self.output_patterns.first().unwrap().as_bytes()) {
-            error_loc!(Some(&self.loc), "*** target pattern contains no '%'.");
+        if !is_pattern_rule(&ctx.symtab.as_bytes(*self.output_patterns.first().unwrap())) {
+            error_loc!(
+                &ctx.symtab,
+                Some(&self.loc),
+                "*** target pattern contains no '%'."
+            );
         }
-        self.parse_inputs(&prereq_patterns);
+        self.parse_inputs(ctx, &prereq_patterns);
         Ok(())
     }
 }

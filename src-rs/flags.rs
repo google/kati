@@ -22,10 +22,7 @@ use std::{
     vec::IntoIter,
 };
 
-use crate::{
-    strutil::{Pattern, word_scanner},
-    symtab::intern,
-};
+use crate::strutil::{Pattern, word_scanner};
 use bytes::Bytes;
 use parking_lot::Mutex;
 
@@ -91,7 +88,7 @@ pub struct Flags {
     pub num_jobs: usize,
     pub remote_num_jobs: usize,
     pub subkati_args: Vec<OsString>,
-    pub targets: Vec<crate::symtab::Symbol>,
+    pub targets: Vec<Bytes>,
     pub cl_vars: Vec<Bytes>,
     pub writable: Vec<OsString>,
     pub traced_variables_pattern: Vec<crate::strutil::Pattern>,
@@ -284,7 +281,7 @@ impl Flags {
                     } else {
                         should_propagate = false;
                         let arg = Bytes::from(arg.as_bytes().to_vec());
-                        flags.targets.push(intern(arg));
+                        flags.targets.push(arg);
                     }
                 }
             }

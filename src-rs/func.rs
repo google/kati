@@ -25,11 +25,11 @@ use std::{
 
 use anyhow::Result;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use fxhash::FxHashMap;
-use parking_lot::Mutex;
 
 use crate::{
-    collect_stats, collect_stats_with_slow_report, error_loc,
+    collect_stats, collect_stats_with_slow_report,
+    context::Context,
+    error_loc,
     eval::{Evaluator, ExportAllowed, FrameType},
     expr::{Evaluable, Value},
     file_cache::add_extra_file_dep,
@@ -44,12 +44,12 @@ use crate::{
         Pattern, PatternSlice, WordWriter, echo_escape, format_for_command_substitution,
         has_path_prefix, is_space_byte, normalize_path, trim_left_space, trim_space, word_scanner,
     },
-    symtab::{ScopedGlobalVar, intern},
-    var::{Var, VarOrigin, Variable, set_shell_status_var},
+    symtab::{ScopedGlobalVar, Symtab},
+    var::{Var, VarOrigin, Variable},
     warn_loc,
 };
 
-type MakeFuncImpl = fn(&[Arc<Value>], &mut Evaluator, &mut BytesMut) -> Result<()>;
+type MakeFuncImpl = fn(&mut Context, &[Arc<Value>], &mut Evaluator, &mut BytesMut) -> Result<()>;
 
 static EMPTY_AUTOMATIC_VAR: LazyLock<Var> =
     LazyLock::new(|| Variable::new_simple(VarOrigin::Automatic, None, None));
@@ -136,10 +136,15 @@ fn strip_shell_comment(cmd: Bytes) -> Bytes {
     res.into()
 }
 
-fn patsubst_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pat_str = args[0].eval_to_buf(ev)?;
-    let repl = args[1].eval_to_buf(ev)?;
-    let s = args[2].eval_to_buf(ev)?;
+fn patsubst_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pat_str = args[0].eval_to_buf(ctx, ev)?;
+    let repl = args[1].eval_to_buf(ctx, ev)?;
+    let s = args[2].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     let pat = Pattern::new(pat_str);
     for tok in word_scanner(&s) {
@@ -149,8 +154,13 @@ fn patsubst_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     Ok(())
 }
 
-fn strip_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let s = args[0].eval_to_buf(ev)?;
+fn strip_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let s = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&s) {
         ww.write(tok);
@@ -158,10 +168,15 @@ fn strip_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Re
     Ok(())
 }
 
-fn subst_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pat = args[0].eval_to_buf(ev)?;
-    let repl = args[1].eval_to_buf(ev)?;
-    let s = args[2].eval_to_buf(ev)?;
+fn subst_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pat = args[0].eval_to_buf(ctx, ev)?;
+    let repl = args[1].eval_to_buf(ctx, ev)?;
+    let s = args[2].eval_to_buf(ctx, ev)?;
     if pat.is_empty() {
         out.put_slice(&s);
         out.put_slice(&repl);
@@ -181,19 +196,29 @@ fn subst_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Re
     Ok(())
 }
 
-fn findstring_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let find = args[0].eval_to_buf(ev)?;
+fn findstring_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let find = args[0].eval_to_buf(ctx, ev)?;
     let f = memchr::memmem::Finder::new(&find);
-    let haystack = args[1].eval_to_buf(ev)?;
+    let haystack = args[1].eval_to_buf(ctx, ev)?;
     if f.find(&haystack).is_some() {
         out.put_slice(&find);
     }
     Ok(())
 }
 
-fn filter_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pat_buf = args[0].eval_to_buf(ev)?;
-    let text = args[1].eval_to_buf(ev)?;
+fn filter_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pat_buf = args[0].eval_to_buf(ctx, ev)?;
+    let text = args[1].eval_to_buf(ctx, ev)?;
     let mut pat_iter = word_scanner(&pat_buf);
     let Some(first_pat) = pat_iter.next() else {
         return Ok(());
@@ -259,9 +284,14 @@ fn filter_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> R
     Ok(())
 }
 
-fn filter_out_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pat_buf = args[0].eval_to_buf(ev)?;
-    let text = args[1].eval_to_buf(ev)?;
+fn filter_out_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pat_buf = args[0].eval_to_buf(ctx, ev)?;
+    let text = args[1].eval_to_buf(ctx, ev)?;
     let mut text_iter = word_scanner(&text);
     let Some(first_tok) = text_iter.next() else {
         return Ok(());
@@ -316,8 +346,13 @@ fn filter_out_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) 
     Ok(())
 }
 
-fn sort_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let list = args[0].eval_to_buf(ev)?;
+fn sort_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let list = args[0].eval_to_buf(ctx, ev)?;
     collect_stats!("func sort time");
     let mut toks: Vec<&[u8]> = word_scanner(&list).collect();
     toks.sort_unstable();
@@ -337,10 +372,16 @@ fn get_numeric_value_for_func(buf: &[u8]) -> Result<usize> {
     Ok(s.parse::<usize>()?)
 }
 
-fn word_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let n_str = args[0].eval_to_buf(ev)?;
+fn word_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let n_str = args[0].eval_to_buf(ctx, ev)?;
     let Ok(mut n) = get_numeric_value_for_func(&n_str) else {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** non-numeric first argument to `word' function: '{}'.",
             String::from_utf8_lossy(&n_str)
@@ -348,12 +389,13 @@ fn word_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
     };
     if n == 0 {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** first argument to `word' function must be greater than 0."
         );
     }
 
-    let text = args[1].eval_to_buf(ev)?;
+    let text = args[1].eval_to_buf(ctx, ev)?;
     for tok in word_scanner(&text) {
         n -= 1;
         if n == 0 {
@@ -364,10 +406,16 @@ fn word_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
     Ok(())
 }
 
-fn wordlist_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let s_str = args[0].eval_to_buf(ev)?;
+fn wordlist_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let s_str = args[0].eval_to_buf(ctx, ev)?;
     let Ok(si) = get_numeric_value_for_func(&s_str) else {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** non-numeric first argument to `wordlist' function: '{}'.",
             String::from_utf8_lossy(&s_str)
@@ -375,22 +423,24 @@ fn wordlist_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     };
     if si == 0 {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** invalid first argument to `wordlist' function: {}`",
             String::from_utf8_lossy(&s_str)
         );
     }
 
-    let e_str = args[1].eval_to_buf(ev)?;
+    let e_str = args[1].eval_to_buf(ctx, ev)?;
     let Ok(ei) = get_numeric_value_for_func(&e_str) else {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** non-numeric second argument to `wordlist' function: '{}'.",
             String::from_utf8_lossy(&e_str)
         );
     };
 
-    let text = args[2].eval_to_buf(ev)?;
+    let text = args[2].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     let mut i = 0;
     for tok in word_scanner(&text) {
@@ -406,32 +456,52 @@ fn wordlist_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     Ok(())
 }
 
-fn words_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn words_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let n = word_scanner(&text).count();
     let _ = std::fmt::Write::write_fmt(&mut *out, format_args!("{n}"));
     Ok(())
 }
 
-fn firstword_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn firstword_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     if let Some(tok) = word_scanner(&text).next() {
         out.put_slice(tok);
     }
     Ok(())
 }
 
-fn lastword_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn lastword_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     if let Some(tok) = word_scanner(&text).last() {
         out.put_slice(tok);
     }
     Ok(())
 }
 
-fn join_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let list1 = args[0].eval_to_buf(ev)?;
-    let list2 = args[1].eval_to_buf(ev)?;
+fn join_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let list1 = args[0].eval_to_buf(ctx, ev)?;
+    let list2 = args[1].eval_to_buf(ctx, ev)?;
     let mut ws1 = word_scanner(&list1);
     let mut ws2 = word_scanner(&list2);
     let mut ww = WordWriter::new(out);
@@ -449,15 +519,20 @@ fn join_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
     Ok(())
 }
 
-fn wildcard_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pat = args[0].eval_to_buf(ev)?;
+fn wildcard_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pat = args[0].eval_to_buf(ctx, ev)?;
     collect_stats!("func wildcard time");
     // Note GNU make does not delay the execution of $(wildcard) so we
     // do not need to check avoid_io here.
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&pat) {
         let tok = pat.slice_ref(tok);
-        let files = crate::fileutil::glob(tok);
+        let files = crate::fileutil::glob(tok, &mut ctx.glob_cache);
         if let Ok(files) = files.as_ref() {
             for f in files {
                 ww.write(f);
@@ -467,8 +542,13 @@ fn wildcard_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     Ok(())
 }
 
-fn dir_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn dir_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         let tok = text.slice_ref(tok);
@@ -478,8 +558,13 @@ fn dir_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Resu
     Ok(())
 }
 
-fn notdir_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn notdir_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         if tok == b"/" {
@@ -491,8 +576,13 @@ fn notdir_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> R
     Ok(())
 }
 
-fn suffix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn suffix_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         if let Some(suf) = crate::strutil::get_ext(tok) {
@@ -502,8 +592,13 @@ fn suffix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> R
     Ok(())
 }
 
-fn basename_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn basename_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         ww.write(crate::strutil::strip_ext(tok));
@@ -511,9 +606,14 @@ fn basename_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     Ok(())
 }
 
-fn addsuffix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let suf = args[0].eval_to_buf(ev)?;
-    let text = args[1].eval_to_buf(ev)?;
+fn addsuffix_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let suf = args[0].eval_to_buf(ctx, ev)?;
+    let text = args[1].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         ww.write(tok);
@@ -522,9 +622,14 @@ fn addsuffix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -
     Ok(())
 }
 
-fn addprefix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let pre = args[0].eval_to_buf(ev)?;
-    let text = args[1].eval_to_buf(ev)?;
+fn addprefix_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let pre = args[0].eval_to_buf(ctx, ev)?;
+    let text = args[1].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         ww.write(&pre);
@@ -533,8 +638,13 @@ fn addprefix_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -
     Ok(())
 }
 
-fn realpath_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn realpath_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io {
         out.put_slice(b"$(");
         out.put_slice(std::env::current_exe()?.as_os_str().as_bytes());
@@ -554,8 +664,13 @@ fn realpath_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) ->
     Ok(())
 }
 
-fn abspath_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn abspath_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for tok in word_scanner(&text) {
         ww.write(&crate::strutil::abs_path(tok)?);
@@ -563,22 +678,32 @@ fn abspath_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> 
     Ok(())
 }
 
-fn if_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let cond = args[0].eval_to_buf(ev)?;
+fn if_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let cond = args[0].eval_to_buf(ctx, ev)?;
     if cond.is_empty() {
         if args.len() > 2 {
-            args[2].eval(ev, out)?;
+            args[2].eval(ctx, ev, out)?;
         }
     } else {
-        args[1].eval(ev, out)?;
+        args[1].eval(ctx, ev, out)?;
     }
     Ok(())
 }
 
-fn and_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
+fn and_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
     let mut cond = Bytes::new();
     for a in args {
-        cond = a.eval_to_buf(ev)?;
+        cond = a.eval_to_buf(ctx, ev)?;
         if cond.is_empty() {
             return Ok(());
         }
@@ -589,9 +714,14 @@ fn and_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Resu
     Ok(())
 }
 
-fn or_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
+fn or_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
     for a in args {
-        let cond = a.eval_to_buf(ev)?;
+        let cond = a.eval_to_buf(ctx, ev)?;
         if !cond.is_empty() {
             out.put_slice(&cond);
             break;
@@ -600,28 +730,40 @@ fn or_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Resul
     Ok(())
 }
 
-fn value_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let var_name = args[0].eval_to_buf(ev)?;
-    let Some(var) = ev.lookup_var(intern(var_name))? else {
+fn value_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let var_name = args[0].eval_to_buf(ctx, ev)?;
+    let sym = ctx.symtab.intern(var_name);
+    let Some(var) = ev.lookup_var(ctx, sym)? else {
         return Ok(());
     };
-    out.put_slice(&var.read().string()?);
+    out.put_slice(&var.read().string(ctx)?);
     Ok(())
 }
 
-fn eval_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let text = args[0].eval_to_buf(ev)?;
+fn eval_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let text = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io {
         kati_warn_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*warning*: $(eval) in a recipe is not recommended: {}",
             String::from_utf8_lossy(&text)
         );
     }
-    let stmts = parse_buf(&text, ev.loc.unwrap_or_default())?;
+    let stmts = parse_buf(ctx, &text, ev.loc.unwrap_or_default())?;
     for stmt in stmts.iter() {
         log!("{:?}", stmt);
-        stmt.eval(ev)?;
+        stmt.eval(ctx, ev)?;
     }
     Ok(())
 }
@@ -646,12 +788,13 @@ fn shell_func_impl(
     shellflag: &[u8],
     cmd: &Bytes,
     loc: &Loc,
+    symtab: &Symtab,
 ) -> Result<(i32, Bytes, Option<FindCommand>)> {
     log!("ShellFunc: {:?}", cmd);
 
     if FLAGS.use_find_emulator
         && let Some(fc) = crate::find::parse(cmd)?
-        && let Some(out) = crate::find::find(cmd, &fc, loc)?
+        && let Some(out) = crate::find::find(cmd, &fc, loc, symtab)?
     {
         return Ok((0, out, Some(fc)));
     }
@@ -685,9 +828,6 @@ fn should_store_command_result(cmd: &[u8]) -> bool {
 
     true
 }
-
-pub static COMMAND_RESULTS: LazyLock<Mutex<Vec<CommandResult>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum CommandOp {
@@ -734,11 +874,17 @@ pub struct CommandResult {
     pub loc: Loc,
 }
 
-fn shell_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let cmd = args[0].eval_to_buf(ev)?;
+fn shell_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let cmd = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io && !has_no_io_in_shell_script(&cmd) {
         if ev.eval_depth > 1 {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
                 "kati doesn't support passing results of $(shell) to other make constructs: {}",
                 String::from_utf8_lossy(&cmd)
@@ -752,13 +898,13 @@ fn shell_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Re
     }
 
     let loc = ev.loc.unwrap_or_default();
-    let shell = ev.get_shell()?;
+    let shell = ev.get_shell(ctx)?;
     let shellflag = ev.get_shell_flag();
 
-    let (exit_code, output, fc) = shell_func_impl(&shell, shellflag, &cmd, &loc)?;
+    let (exit_code, output, fc) = shell_func_impl(&shell, shellflag, &cmd, &loc, &ctx.symtab)?;
     out.put_slice(&output);
     if should_store_command_result(&cmd) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: if fc.is_some() {
                 CommandOp::Find
             } else {
@@ -772,51 +918,64 @@ fn shell_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Re
             loc,
         })
     }
-    set_shell_status_var(exit_code);
+    ctx.shell_status = Some(exit_code);
     Ok(())
 }
 
-fn shell_no_rerun_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let cmd = args[0].eval_to_buf(ev)?;
+fn shell_no_rerun_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let cmd = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io && !has_no_io_in_shell_script(&cmd) {
         // In the regular ShellFunc, if it sees a $(shell) inside of a rule when in
         // ninja mode, the shell command will just be written to the ninja file
         // instead of run directly by kati. So it already has the benefits of not
         // rerunning every time kati is invoked.
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "KATI_shell_no_rerun provides no benefit over regular $(shell) inside of a rule."
         );
     }
 
     let loc = ev.loc.unwrap_or_default();
-    let shell = ev.get_shell()?;
+    let shell = ev.get_shell(ctx)?;
     let shellflag = ev.get_shell_flag();
 
-    let (exit_code, output, _) = shell_func_impl(&shell, shellflag, &cmd, &loc)?;
+    let (exit_code, output, _) = shell_func_impl(&shell, shellflag, &cmd, &loc, &ctx.symtab)?;
     out.put_slice(&output);
-    set_shell_status_var(exit_code);
+    ctx.shell_status = Some(exit_code);
     Ok(())
 }
 
-fn call_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let func_name_buf = args[0].eval_to_buf(ev)?;
+fn call_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let func_name_buf = args[0].eval_to_buf(ctx, ev)?;
     let func_name_buf = func_name_buf.slice_ref(trim_space(&func_name_buf));
-    let func_sym = intern(func_name_buf.clone());
-    let func = ev.lookup_var(func_sym)?;
+    let func_sym = ctx.symtab.intern(func_name_buf.clone());
+    let func = ev.lookup_var(ctx, func_sym)?;
     if let Some(func) = &func {
         let func = func.read();
-        func.used(ev, &func_sym)?;
+        func.used(ev, &ctx.symtab, &func_sym)?;
     } else if FLAGS.enable_kati_warnings {
         kati_warn_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
-            "*warning*: undefined user function: {func_sym}"
+            "*warning*: undefined user function: {}",
+            func_sym.display(&ctx.symtab)
         );
     }
     let mut av = Vec::with_capacity(args.len() - 1);
     for arg in &args[1..] {
         av.push(Variable::with_simple_string(
-            arg.eval_to_buf(ev)?,
+            arg.eval_to_buf(ctx, ev)?,
             VarOrigin::Automatic,
             None,
             None,
@@ -826,7 +985,7 @@ fn call_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
     let mut i = 1usize;
     loop {
         let tmpvar_name_sym = if i < 10 {
-            intern(&b"0123456789"[i..i + 1])
+            ctx.symtab.intern(&b"0123456789"[i..i + 1])
         } else {
             let mut num_buf = [0u8; 20];
             let mut n = i;
@@ -836,20 +995,32 @@ fn call_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
                 num_buf[pos] = b'0' + (n % 10) as u8;
                 n /= 10;
             }
-            intern(Bytes::copy_from_slice(&num_buf[pos..]))
+            ctx.symtab.intern(Bytes::copy_from_slice(&num_buf[pos..]))
         };
         if let Some(a) = av.get(i - 1) {
-            sv.push(ScopedGlobalVar::new(tmpvar_name_sym, a.clone())?);
+            sv.push(ScopedGlobalVar::new(
+                &mut ctx.symtab,
+                tmpvar_name_sym,
+                a.clone(),
+            )?);
         } else {
             // We need to blank further automatic vars
-            let Some(v) = ev.lookup_var(tmpvar_name_sym)? else {
-                break;
+            let v = match ev.lookup_var(ctx, tmpvar_name_sym) {
+                Ok(Some(v)) => v,
+                Ok(None) => break,
+                Err(e) => {
+                    for s in sv.into_iter().rev() {
+                        s.restore(&mut ctx.symtab);
+                    }
+                    return Err(e);
+                }
             };
             if v.read().origin() != VarOrigin::Automatic {
                 break;
             }
 
             sv.push(ScopedGlobalVar::new(
+                &mut ctx.symtab,
                 tmpvar_name_sym,
                 EMPTY_AUTOMATIC_VAR.clone(),
             )?);
@@ -859,38 +1030,64 @@ fn call_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Res
 
     ev.eval_depth -= 1;
 
-    {
+    let res = {
         let _frame = ev.enter(FrameType::Call, func_name_buf, ev.loc.unwrap_or_default());
         if let Some(func) = func {
-            func.read().eval(ev, out)?;
+            func.read().eval(ctx, ev, out)
+        } else {
+            Ok(())
         }
+    };
+
+    for s in sv.into_iter().rev() {
+        s.restore(&mut ctx.symtab);
     }
+
+    res?;
 
     ev.eval_depth += 1;
 
     Ok(())
 }
 
-fn foreach_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let varname = intern(args[0].eval_to_buf(ev)?);
-    let list = args[1].eval_to_buf(ev)?;
+fn foreach_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let var_buf = args[0].eval_to_buf(ctx, ev)?;
+    let varname = ctx.symtab.intern(var_buf);
+    let list = args[1].eval_to_buf(ctx, ev)?;
     ev.eval_depth -= 1;
     let mut ww = WordWriter::new(out);
     let v = Variable::new_simple(VarOrigin::Automatic, None, None);
-    let _sv = ScopedGlobalVar::new(varname, v.clone())?;
+    let sv = ScopedGlobalVar::new(&mut ctx.symtab, varname, v.clone())?;
+    let mut res = Ok(());
     for tok in word_scanner(&list) {
         let tok = list.slice_ref(tok);
         v.write().set_simple_string(tok);
         ww.maybe_add_space();
-        args[2].eval(ev, ww.out)?;
+        if let Err(e) = args[2].eval(ctx, ev, ww.out) {
+            res = Err(e);
+            break;
+        }
     }
+    sv.restore(&mut ctx.symtab);
+    res?;
     ev.eval_depth += 1;
     Ok(())
 }
 
-fn origin_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let var_name = args[0].eval_to_buf(ev)?;
-    if let Some(var) = ev.lookup_var(intern(var_name))? {
+fn origin_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let var_name = args[0].eval_to_buf(ctx, ev)?;
+    let sym = ctx.symtab.intern(var_name);
+    if let Some(var) = ev.lookup_var(ctx, sym)? {
         let orig = var.read().origin();
         out.put_slice(crate::var::get_origin_str(orig).as_bytes());
     } else {
@@ -899,9 +1096,15 @@ fn origin_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> R
     Ok(())
 }
 
-fn flavor_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let var_name = args[0].eval_to_buf(ev)?;
-    if let Some(var) = ev.lookup_var(intern(var_name))? {
+fn flavor_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let var_name = args[0].eval_to_buf(ctx, ev)?;
+    let sym = ctx.symtab.intern(var_name);
+    if let Some(var) = ev.lookup_var(ctx, sym)? {
         out.put_slice(var.read().flavor().as_bytes());
     } else {
         out.put_slice(b"undefined");
@@ -909,8 +1112,13 @@ fn flavor_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> R
     Ok(())
 }
 
-fn info_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let a = args[0].eval_to_buf(ev)?;
+fn info_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let a = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io {
         let mut s = BytesMut::new();
         s.put_slice(b"echo -e \"");
@@ -923,38 +1131,59 @@ fn info_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Re
     Ok(())
 }
 
-fn warning_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let a = args[0].eval_to_buf(ev)?;
+fn warning_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let a = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io {
         let mut s = BytesMut::new();
         s.put_slice(b"echo -e \"");
-        s.put_slice(ev.loc.unwrap_or_default().to_string().as_bytes());
+        s.put_slice(ev.loc.unwrap_or_default().display(&ctx.symtab).as_bytes());
         s.put_slice(b": ");
         s.put_slice(&echo_escape(&a));
         s.put_slice(b"\" 2>&1");
         ev.delayed_output_commands.push(s.freeze());
         return Ok(());
     }
-    warn_loc!(ev.loc.as_ref(), "{}", String::from_utf8_lossy(&a));
+    warn_loc!(
+        &ctx.symtab,
+        ev.loc.as_ref(),
+        "{}",
+        String::from_utf8_lossy(&a)
+    );
     Ok(())
 }
 
-fn error_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let a = args[0].eval_to_buf(ev)?;
+fn error_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let a = args[0].eval_to_buf(ctx, ev)?;
     if ev.avoid_io {
         let mut s = BytesMut::new();
         s.put_slice(b"echo -e \"");
-        s.put_slice(ev.loc.unwrap_or_default().to_string().as_bytes());
+        s.put_slice(ev.loc.unwrap_or_default().display(&ctx.symtab).as_bytes());
         s.put_slice(b": *** ");
         s.put_slice(&echo_escape(&a));
         s.put_slice(b".\" 2>&1 && false");
         ev.delayed_output_commands.push(s.freeze());
         return Ok(());
     }
-    error_loc!(ev.loc.as_ref(), "*** {}.", String::from_utf8_lossy(&a));
+    error_loc!(
+        &ctx.symtab,
+        ev.loc.as_ref(),
+        "*** {}.",
+        String::from_utf8_lossy(&a)
+    );
 }
 
 fn file_read_func(
+    ctx: &mut Context,
     ev: &mut Evaluator,
     filename: &OsStr,
     out: &mut BytesMut,
@@ -962,7 +1191,7 @@ fn file_read_func(
 ) -> Result<()> {
     if !std::fs::exists(filename)? {
         if should_store_command_result(filename.as_bytes()) {
-            COMMAND_RESULTS.lock().push(CommandResult {
+            ctx.command_results.push(CommandResult {
                 op: CommandOp::ReadMissing,
                 shell: Bytes::new(),
                 shellflag: Bytes::new(),
@@ -982,7 +1211,7 @@ fn file_read_func(
     let buf = Bytes::from(buf);
 
     if rerun && should_store_command_result(filename.as_bytes()) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: CommandOp::Read,
             shell: Bytes::new(),
             shellflag: Bytes::new(),
@@ -997,6 +1226,7 @@ fn file_read_func(
 }
 
 fn file_write_func(
+    ctx: &mut Context,
     ev: &mut Evaluator,
     filename: &OsStr,
     append: bool,
@@ -1014,7 +1244,7 @@ fn file_write_func(
     }
 
     if rerun && should_store_command_result(filename.as_bytes()) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: CommandOp::Write,
             shell: Bytes::new(),
             shellflag: Bytes::new(),
@@ -1029,6 +1259,7 @@ fn file_write_func(
 }
 
 fn file_func_impl(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     out: &mut BytesMut,
@@ -1036,48 +1267,50 @@ fn file_func_impl(
 ) -> Result<()> {
     if ev.avoid_io {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** $(file ...) is not supported in rules."
         );
     }
 
-    let arg = args[0].eval_to_buf(ev)?;
+    let arg = args[0].eval_to_buf(ctx, ev)?;
     let filename = trim_space(&arg);
 
     if filename.is_empty() {
-        error_loc!(ev.loc.as_ref(), "*** Missing filename");
+        error_loc!(&ctx.symtab, ev.loc.as_ref(), "*** Missing filename");
     }
 
     if filename[0] == b'<' {
         let filename = trim_left_space(&filename[1..]);
         if filename.is_empty() {
-            error_loc!(ev.loc.as_ref(), "*** Missing filename");
+            error_loc!(&ctx.symtab, ev.loc.as_ref(), "*** Missing filename");
         }
         if args.len() > 1 {
-            error_loc!(ev.loc.as_ref(), "*** invalid argument");
+            error_loc!(&ctx.symtab, ev.loc.as_ref(), "*** invalid argument");
         }
 
         let filename = <OsStr as OsStrExt>::from_bytes(filename);
-        file_read_func(ev, filename, out, rerun)?;
+        file_read_func(ctx, ev, filename, out, rerun)?;
     } else if filename[0] == b'>' {
         let append = filename.starts_with(b">>");
         let filename = trim_left_space(&filename[if append { 2 } else { 1 }..]);
         if filename.is_empty() {
-            error_loc!(ev.loc.as_ref(), "*** Missing filename");
+            error_loc!(&ctx.symtab, ev.loc.as_ref(), "*** Missing filename");
         }
 
         let mut text = BytesMut::new();
         if let Some(contents) = args.get(1) {
-            contents.eval(ev, &mut text)?;
+            contents.eval(ctx, ev, &mut text)?;
             if text.is_empty() || !text.ends_with(b"\n") {
                 text.put_u8(b'\n');
             }
         }
 
         let filename = <OsStr as OsStrExt>::from_bytes(filename);
-        file_write_func(ev, filename, append, text.freeze(), rerun)?;
+        file_write_func(ctx, ev, filename, append, text.freeze(), rerun)?;
     } else {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** Invalid file operation: {}.  Stop.",
             String::from_utf8_lossy(filename)
@@ -1086,24 +1319,40 @@ fn file_func_impl(
     Ok(())
 }
 
-fn file_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    file_func_impl(args, ev, out, true)
+fn file_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    file_func_impl(ctx, args, ev, out, true)
 }
 
-fn file_no_rerun_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    file_func_impl(args, ev, out, false)
+fn file_no_rerun_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    file_func_impl(ctx, args, ev, out, false)
 }
 
-fn deprecated_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let vars_str = args[0].eval_to_buf(ev)?;
+fn deprecated_var_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let vars_str = args[0].eval_to_buf(ctx, ev)?;
     let msg = Arc::new(if let Some(v) = args.get(1) {
-        format!(". {}", String::from_utf8_lossy(&v.eval_to_buf(ev)?))
+        format!(". {}", String::from_utf8_lossy(&v.eval_to_buf(ctx, ev)?))
     } else {
         String::new()
     });
 
     if ev.avoid_io {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** $(KATI_deprecated_var ...) is not supported in rules."
         );
@@ -1111,12 +1360,12 @@ fn deprecated_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut Bytes
 
     for var in word_scanner(&vars_str) {
         let var = vars_str.slice_ref(var);
-        let sym = intern(var);
-        let v = match ev.peek_var(sym) {
+        let sym = ctx.symtab.intern(var);
+        let v = match ev.peek_var(sym, &ctx.symtab) {
             Some(v) => v,
             None => {
                 let v = Variable::new_simple(VarOrigin::File, ev.current_frame_opt(), ev.loc);
-                sym.set_global_var(v.clone(), false, None)?;
+                ctx.symtab.set_global_var(sym, v.clone(), false, None)?;
                 v
             }
         };
@@ -1124,13 +1373,17 @@ fn deprecated_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut Bytes
         let mut v = v.write();
         if v.deprecated.is_some() {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
-                "*** Cannot call KATI_deprecated_var on already deprecated variable: {sym}."
+                "*** Cannot call KATI_deprecated_var on already deprecated variable: {}.",
+                sym.display(&ctx.symtab)
             );
         } else if v.obsolete() {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
-                "*** Cannot call KATI_deprecated_var on already obsolete variable: {sym}."
+                "*** Cannot call KATI_deprecated_var on already obsolete variable: {}.",
+                sym.display(&ctx.symtab)
             );
         }
 
@@ -1139,16 +1392,22 @@ fn deprecated_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut Bytes
     Ok(())
 }
 
-fn obsolete_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let vars_str = args[0].eval_to_buf(ev)?;
+fn obsolete_var_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let vars_str = args[0].eval_to_buf(ctx, ev)?;
     let msg = Arc::new(if let Some(v) = args.get(1) {
-        format!(". {}", String::from_utf8_lossy(&v.eval_to_buf(ev)?))
+        format!(". {}", String::from_utf8_lossy(&v.eval_to_buf(ctx, ev)?))
     } else {
         String::new()
     });
 
     if ev.avoid_io {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** $(KATI_obsolete_var ...) is not supported in rules."
         );
@@ -1156,12 +1415,12 @@ fn obsolete_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMu
 
     for var in word_scanner(&vars_str) {
         let var = vars_str.slice_ref(var);
-        let sym = intern(var);
-        let v = match ev.peek_var(sym) {
+        let sym = ctx.symtab.intern(var);
+        let v = match ev.peek_var(sym, &ctx.symtab) {
             Some(v) => v,
             None => {
                 let v = Variable::new_simple(VarOrigin::File, ev.current_frame_opt(), ev.loc);
-                sym.set_global_var(v.clone(), false, None)?;
+                ctx.symtab.set_global_var(sym, v.clone(), false, None)?;
                 v
             }
         };
@@ -1169,13 +1428,17 @@ fn obsolete_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMu
         let mut v = v.write();
         if v.deprecated.is_some() {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
-                "*** Cannot call KATI_obsolete_var on already deprecated variable: {sym}."
+                "*** Cannot call KATI_obsolete_var on already deprecated variable: {}.",
+                sym.display(&ctx.symtab)
             );
         } else if v.obsolete() {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
-                "*** Cannot call KATI_obsolete_var on already obsolete variable: {sym}."
+                "*** Cannot call KATI_obsolete_var on already obsolete variable: {}.",
+                sym.display(&ctx.symtab)
             );
         }
 
@@ -1185,14 +1448,19 @@ fn obsolete_var_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMu
 }
 
 fn deprecate_export_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     _out: &mut BytesMut,
 ) -> Result<()> {
-    let msg = format!(". {}", String::from_utf8_lossy(&args[0].eval_to_buf(ev)?));
+    let msg = format!(
+        ". {}",
+        String::from_utf8_lossy(&args[0].eval_to_buf(ctx, ev)?)
+    );
 
     if ev.avoid_io {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** $(KATI_deprecate_export) is not supported in rules."
         );
@@ -1200,9 +1468,17 @@ fn deprecate_export_func(
 
     match &ev.export_allowed {
         ExportAllowed::Warning(_) => {
-            error_loc!(ev.loc.as_ref(), "*** Export is already deprecated.")
+            error_loc!(
+                &ctx.symtab,
+                ev.loc.as_ref(),
+                "*** Export is already deprecated."
+            )
         }
-        ExportAllowed::Error(_) => error_loc!(ev.loc.as_ref(), "*** Export is already obsolete."),
+        ExportAllowed::Error(_) => error_loc!(
+            &ctx.symtab,
+            ev.loc.as_ref(),
+            "*** Export is already obsolete."
+        ),
         ExportAllowed::Allowed => {}
     }
 
@@ -1211,21 +1487,30 @@ fn deprecate_export_func(
 }
 
 fn obsolete_export_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     _out: &mut BytesMut,
 ) -> Result<()> {
-    let msg = format!(". {}", String::from_utf8_lossy(&args[0].eval_to_buf(ev)?));
+    let msg = format!(
+        ". {}",
+        String::from_utf8_lossy(&args[0].eval_to_buf(ctx, ev)?)
+    );
 
     if ev.avoid_io {
         error_loc!(
+            &ctx.symtab,
             ev.loc.as_ref(),
             "*** $(KATI_obsolete_export) is not supported in rules."
         );
     }
 
     if matches!(ev.export_allowed, ExportAllowed::Error(_)) {
-        error_loc!(ev.loc.as_ref(), "*** Export is already obsolete.");
+        error_loc!(
+            &ctx.symtab,
+            ev.loc.as_ref(),
+            "*** Export is already obsolete."
+        );
     }
 
     ev.export_allowed = ExportAllowed::Error(msg);
@@ -1233,12 +1518,13 @@ fn obsolete_export_func(
 }
 
 fn profile_makefile_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     _out: &mut BytesMut,
 ) -> Result<()> {
     for arg in args {
-        let files = arg.eval_to_buf(ev)?;
+        let files = arg.eval_to_buf(ctx, ev)?;
         for file in word_scanner(&files) {
             ev.profiled_files.push(OsString::from_vec(file.to_vec()));
         }
@@ -1247,78 +1533,99 @@ fn profile_makefile_func(
 }
 
 fn variable_location_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     out: &mut BytesMut,
 ) -> Result<()> {
-    let arg = args[0].eval_to_buf(ev)?;
+    let arg = args[0].eval_to_buf(ctx, ev)?;
     let mut ww = WordWriter::new(out);
     for var in word_scanner(&arg) {
         let var = arg.slice_ref(var);
-        let sym = intern(var);
+        let sym = ctx.symtab.intern(var);
         let l = ev
-            .peek_var(sym)
+            .peek_var(sym, &ctx.symtab)
             .and_then(|v| *v.read().loc())
             .unwrap_or_default();
-        ww.write(l.to_string().as_bytes());
+        ww.write(l.display(&ctx.symtab).as_bytes());
     }
     Ok(())
 }
 
 fn extra_file_deps_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     _out: &mut BytesMut,
 ) -> Result<()> {
     for arg in args {
-        let files = arg.eval_to_buf(ev)?;
+        let files = arg.eval_to_buf(ctx, ev)?;
         for file in word_scanner(&files) {
             let fname = <OsStr as OsStrExt>::from_bytes(file);
             if !std::fs::exists(fname)? {
                 error_loc!(
+                    &ctx.symtab,
                     ev.loc.as_ref(),
                     "*** file does not exist: {}",
                     fname.to_string_lossy()
                 );
             }
-            add_extra_file_dep(fname.to_os_string());
+            add_extra_file_dep(ctx, fname.to_os_string());
         }
     }
     Ok(())
 }
 
-fn foreach_sep_func(args: &[Arc<Value>], ev: &mut Evaluator, out: &mut BytesMut) -> Result<()> {
-    let varname = intern(args[0].eval_to_buf(ev)?);
-    let separator = args[1].eval_to_buf(ev)?;
-    let list = args[2].eval_to_buf(ev)?;
+fn foreach_sep_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    out: &mut BytesMut,
+) -> Result<()> {
+    let var_buf = args[0].eval_to_buf(ctx, ev)?;
+    let varname = ctx.symtab.intern(var_buf);
+    let separator = args[1].eval_to_buf(ctx, ev)?;
+    let list = args[2].eval_to_buf(ctx, ev)?;
     ev.eval_depth -= 1;
     let mut ww = WordWriter::new(out);
     let v = Variable::new_simple(VarOrigin::Automatic, None, None);
-    let _sv = ScopedGlobalVar::new(varname, v.clone())?;
+    let sv = ScopedGlobalVar::new(&mut ctx.symtab, varname, v.clone())?;
+    let mut res = Ok(());
     for tok in word_scanner(&list) {
         let tok = list.slice_ref(tok);
         v.write().set_simple_string(tok);
         ww.maybe_add_separator(&separator);
-        args[3].eval(ev, ww.out)?;
+        if let Err(e) = args[3].eval(ctx, ev, ww.out) {
+            res = Err(e);
+            break;
+        }
     }
+    sv.restore(&mut ctx.symtab);
+    res?;
     ev.eval_depth += 1;
     Ok(())
 }
 
 fn visibility_prefix_func(
+    ctx: &mut Context,
     args: &[Arc<Value>],
     ev: &mut Evaluator,
     _out: &mut BytesMut,
 ) -> Result<()> {
-    let arg = args[0].eval_to_buf(ev)?;
+    let arg = args[0].eval_to_buf(ctx, ev)?;
     let mut prefixes: Vec<OsString> = Vec::new();
 
-    for prefix in word_scanner(&args[1].eval_to_buf(ev)?) {
+    for prefix in word_scanner(&args[1].eval_to_buf(ctx, ev)?) {
         if prefix.starts_with(b"/") {
-            error_loc!(ev.loc.as_ref(), "Visibility prefix should not start with /");
+            error_loc!(
+                &ctx.symtab,
+                ev.loc.as_ref(),
+                "Visibility prefix should not start with /"
+            );
         }
         if prefix.starts_with(b"../") {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
                 "Visibility prefix should not start with ../"
             );
@@ -1327,6 +1634,7 @@ fn visibility_prefix_func(
         let normalized_prefix = normalize_path(prefix);
         if prefix != normalized_prefix {
             error_loc!(
+                &ctx.symtab,
                 ev.loc.as_ref(),
                 "Visibility prefix {} is not normalized. Normalized prefix: {}",
                 String::from_utf8_lossy(prefix),
@@ -1338,6 +1646,7 @@ fn visibility_prefix_func(
         for p in &prefixes {
             if has_path_prefix(p.as_bytes(), prefix) {
                 error_loc!(
+                    &ctx.symtab,
                     ev.loc.as_ref(),
                     "Visibility prefix {} is the prefix of another visibility prefix {}",
                     String::from_utf8_lossy(prefix),
@@ -1345,6 +1654,7 @@ fn visibility_prefix_func(
                 );
             } else if has_path_prefix(prefix, p.as_bytes()) {
                 error_loc!(
+                    &ctx.symtab,
                     ev.loc.as_ref(),
                     "Visibility prefix {} is the prefix of another visibility prefix {}",
                     p.to_string_lossy(),
@@ -1356,34 +1666,40 @@ fn visibility_prefix_func(
         prefixes.push(OsStringExt::from_vec(normalized_prefix.to_vec()));
     }
 
-    let sym = intern(arg);
-    let v = if let Some(v) = ev.peek_var(sym) {
+    let sym = ctx.symtab.intern(arg);
+    let v = if let Some(v) = ev.peek_var(sym, &ctx.symtab) {
         v
     } else {
         // If variable is not defined, create an empty variable.
         let v = Variable::new_simple(VarOrigin::File, ev.current_frame_opt(), ev.loc);
-        sym.set_global_var(v.clone(), false, None)?;
+        ctx.symtab.set_global_var(sym, v.clone(), false, None)?;
         v
     };
     if !prefixes.is_empty() {
-        v.write().set_visibility_prefix(prefixes, &sym)?;
+        v.write()
+            .set_visibility_prefix(prefixes, &sym, &ctx.symtab)?;
     }
 
     Ok(())
 }
 
-fn debug_func(args: &[Arc<Value>], ev: &mut Evaluator, _out: &mut BytesMut) -> Result<()> {
-    let a = args[0].eval_to_buf(ev)?;
-    let loc = ev.loc.unwrap_or_default();
+fn debug_func(
+    ctx: &mut Context,
+    args: &[Arc<Value>],
+    ev: &mut Evaluator,
+    _out: &mut BytesMut,
+) -> Result<()> {
+    let a = args[0].eval_to_buf(ctx, ev)?;
+    let loc = ev.loc.unwrap_or_default().display(&ctx.symtab);
     for tok in word_scanner(&a) {
         let tok = a.slice_ref(tok);
-        let tok = intern(tok);
-        let Some(v) = ev.lookup_var(tok)? else {
+        let tok = ctx.symtab.intern(tok);
+        let Some(v) = ev.lookup_var(ctx, tok)? else {
             println!("{loc}: Variable {tok:?} is undefined");
             continue;
         };
         let v = v.read();
-        let val = v.eval_to_buf(ev)?;
+        let val = v.eval_to_buf(ctx, ev)?;
         println!("{loc}: Variable {tok:?}={val:?} ({v:?})")
     }
     Ok(())
@@ -1399,7 +1715,7 @@ const fn func(name: &'static [u8], f: MakeFuncImpl, arity: i16) -> FuncInfo {
         trim_right_space_1st: false,
     }
 }
-const FUNC_INFO: &[FuncInfo] = &[
+pub(crate) const FUNC_INFO: &[FuncInfo] = &[
     func(b"patsubst", patsubst_func, 3),
     func(b"strip", strip_func, 1),
     func(b"subst", subst_func, 3),
@@ -1506,10 +1822,3 @@ const FUNC_INFO: &[FuncInfo] = &[
     },
     func(b"KATI_debug_var", debug_func, 1),
 ];
-
-static FUNC_INFO_MAP: LazyLock<FxHashMap<&'static [u8], &'static FuncInfo>> =
-    LazyLock::new(|| FUNC_INFO.iter().map(|f| (f.name, f)).collect());
-
-pub fn get_func_info(name: &[u8]) -> Option<&'static FuncInfo> {
-    FUNC_INFO_MAP.get(name).map(|v| &**v)
-}

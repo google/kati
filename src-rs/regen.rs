@@ -16,6 +16,7 @@ limitations under the License.
 
 use crate::{
     collect_stats, collect_stats_with_slow_report,
+    context::Context,
     fileutil::{glob, run_command},
     flags::FLAGS,
     func::CommandOp,
@@ -91,7 +92,12 @@ impl StampChecker {
         }
     }
 
-    fn needs_regen(&mut self, start_time: SystemTime, orig_args: &OsStr) -> bool {
+    fn needs_regen(
+        &mut self,
+        ctx: &mut Context,
+        start_time: SystemTime,
+        orig_args: &OsStr,
+    ) -> bool {
         if Self::is_missing_outputs() {
             return true;
         }
@@ -100,7 +106,7 @@ impl StampChecker {
             return true;
         }
 
-        if self.check_step2().unwrap_or(true) {
+        if self.check_step2(ctx).unwrap_or(true) {
             return true;
         }
 
@@ -271,9 +277,9 @@ impl StampChecker {
         self.needs_regen
     }
 
-    fn check_glob_result(gr: &GlobResult, err: &mut String) -> bool {
+    fn check_glob_result(ctx: &mut Context, gr: &GlobResult, err: &mut String) -> bool {
         collect_stats!("glob time (regen)");
-        let files = glob(gr.pat.clone());
+        let files = glob(gr.pat.clone(), &mut ctx.glob_cache);
         let needs_regen = if let Ok(files) = files.as_ref() {
             files != &gr.result
         } else {
@@ -441,14 +447,14 @@ impl StampChecker {
         Ok(false)
     }
 
-    fn check_step2(&mut self) -> Result<bool> {
+    fn check_step2(&mut self, ctx: &mut Context) -> Result<bool> {
         let needs_regen: Mutex<Result<bool>> = Mutex::new(Ok(false));
 
         std::thread::scope(|s| {
             s.spawn(|| {
                 let mut err = String::new();
                 for gr in &self.globs {
-                    if Self::check_glob_result(gr, &mut err) {
+                    if Self::check_glob_result(ctx, gr, &mut err) {
                         let mut needs_regen = needs_regen.lock();
                         if let Ok(false) = *needs_regen {
                             *needs_regen = Ok(true);
@@ -487,6 +493,6 @@ impl StampChecker {
     }
 }
 
-pub fn needs_regen(start_time: SystemTime, orig_args: &OsStr) -> bool {
-    StampChecker::new().needs_regen(start_time, orig_args)
+pub fn needs_regen(ctx: &mut Context, start_time: SystemTime, orig_args: &OsStr) -> bool {
+    StampChecker::new().needs_regen(ctx, start_time, orig_args)
 }

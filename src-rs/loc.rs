@@ -14,29 +14,28 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use std::{fmt::Display, sync::LazyLock};
+use bytes::Bytes;
 
-use crate::symtab::{Symbol, intern};
+use crate::symtab::{Symbol, Symtab};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Loc {
-    pub filename: Symbol,
+    pub filename: Option<Symbol>,
     pub line: i32,
 }
 
-impl Display for Loc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.filename, self.line)
+impl Loc {
+    pub fn display(&self, symtab: &Symtab) -> String {
+        match self.filename {
+            Some(sym) => format!("{}:{}", sym.display(symtab), self.line),
+            None => format!("<unknown>:{}", self.line),
+        }
     }
-}
 
-static DEFAULT_FILENAME: LazyLock<Symbol> = LazyLock::new(|| intern("<unknown>"));
-
-impl Default for Loc {
-    fn default() -> Self {
-        Loc {
-            filename: *DEFAULT_FILENAME,
-            line: 0,
+    pub fn filename_bytes(&self, symtab: &Symtab) -> Bytes {
+        match self.filename {
+            Some(sym) => symtab.as_bytes(sym),
+            None => Bytes::from_static(b"<unknown>"),
         }
     }
 }

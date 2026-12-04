@@ -22,6 +22,7 @@ use parking_lot::Mutex;
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, sync::Arc};
 
 use crate::{
+    context::Context,
     error, error_loc,
     eval::{Evaluator, FrameType},
     expr::{Evaluable, Value},
@@ -31,7 +32,7 @@ use crate::{
     rule::Rule,
     stmt::AssignOp,
     strutil::{Pattern, get_ext, strip_ext, trim_leading_curdir, word_scanner},
-    symtab::{Symbol, intern},
+    symtab::{Symbol, Symtab},
     timeutil::ScopedTimeReporter,
     var::{ScopedVar, Var, Variable, Vars},
     warn_loc,
@@ -95,25 +96,30 @@ impl DepNode {
     }
 }
 
-fn replace_suffix(s: Symbol, newsuf: &Symbol) -> Symbol {
-    let s = s.as_bytes();
+fn replace_suffix(s: Symbol, newsuf: &Symbol, symtab: &mut Symtab) -> Symbol {
+    let s = symtab.as_bytes(s);
     let s = strip_ext(&s);
-    let newsuf = newsuf.as_bytes();
+    let newsuf = symtab.as_bytes(*newsuf);
     let mut r = BytesMut::with_capacity(s.len() + newsuf.len() + 1);
     r.put_slice(s);
     r.put_u8(b'.');
     r.put_slice(&newsuf);
-    intern(r.freeze())
+    symtab.intern(r.freeze())
 }
 
-fn apply_output_pattern(r: &Rule, output: Symbol, inputs: &[Symbol]) -> Vec<Symbol> {
+fn apply_output_pattern(
+    r: &Rule,
+    output: Symbol,
+    inputs: &[Symbol],
+    symtab: &mut Symtab,
+) -> Vec<Symbol> {
     let mut ret = Vec::new();
     if inputs.is_empty() {
         return ret;
     }
     if r.is_suffix_rule {
         for input in inputs {
-            ret.push(replace_suffix(output, input));
+            ret.push(replace_suffix(output, input, symtab));
         }
         return ret;
     }
@@ -122,10 +128,10 @@ fn apply_output_pattern(r: &Rule, output: Symbol, inputs: &[Symbol]) -> Vec<Symb
         return ret;
     }
     assert!(r.output_patterns.len() == 1);
-    let pat = Pattern::new(r.output_patterns[0].as_bytes());
+    let pat = Pattern::new(symtab.as_bytes(r.output_patterns[0]));
     for input in inputs {
-        let buf = pat.append_subst(&output.as_bytes(), &input.as_bytes());
-        ret.push(intern(buf));
+        let buf = pat.append_subst(&symtab.as_bytes(output), &symtab.as_bytes(*input));
+        ret.push(symtab.intern(buf));
     }
     ret
 }
@@ -183,11 +189,11 @@ impl RuleTrie {
     }
 }
 
-fn is_suffix_rule(output: &Symbol) -> bool {
-    if !is_special_target(output) {
+fn is_suffix_rule(output: &Symbol, symtab: &Symtab) -> bool {
+    if !is_special_target(output, symtab) {
         return false;
     }
-    let mut output = output.as_bytes();
+    let mut output = symtab.as_bytes(*output);
     output.advance(1);
     let dot_index = memchr(b'.', &output);
     // If there is only a single dot or the third dot, this is not a
@@ -239,33 +245,44 @@ impl RuleMerger {
         output: Symbol,
         p: Symbol,
         merger: Arc<Mutex<RuleMerger>>,
+        symtab: &Symtab,
     ) -> Result<()> {
         {
             let merger = merger.lock();
             if merger.primary_rule.is_none() {
-                error!("*** implicit output `{output}' on phony target `{p}'");
+                error!(
+                    "*** implicit output `{}' on phony target `{}'",
+                    output.display(symtab),
+                    p.display(symtab)
+                );
             }
             if let Some(parent) = &self.parent {
                 let parent = parent.lock();
                 error_loc!(
+                    symtab,
                     merger
                         .primary_rule
                         .as_ref()
                         .and_then(|r| r.cmd_loc)
                         .as_ref(),
-                    "*** implicit output `{output}' of `{p}' was already defined by `{}' at {}",
-                    self.parent_sym.unwrap(),
+                    "*** implicit output `{}' of `{}' was already defined by `{}' at {}",
+                    output.display(symtab),
+                    p.display(symtab),
+                    self.parent_sym.unwrap().display(symtab),
                     parent
                         .primary_rule
                         .as_ref()
                         .and_then(|r| r.cmd_loc)
                         .unwrap_or_default()
+                        .display(symtab)
                 );
             }
             if let Some(primary_rule) = &self.primary_rule {
                 error_loc!(
+                    symtab,
                     primary_rule.cmd_loc.as_ref(),
-                    "*** implicit output `{output}' may not have commands"
+                    "*** implicit output `{}' may not have commands",
+                    output.display(symtab)
                 );
             }
         }
@@ -274,35 +291,43 @@ impl RuleMerger {
         Ok(())
     }
 
-    fn add_rule(&mut self, output: Symbol, r: Arc<Rule>) -> Result<()> {
+    fn add_rule(&mut self, output: Symbol, r: Arc<Rule>, symtab: &Symtab) -> Result<()> {
         if self.rules.is_empty() {
             self.is_double_colon = r.is_double_colon
         } else if self.is_double_colon != r.is_double_colon {
             error_loc!(
+                symtab,
                 Some(&r.loc),
-                "*** target file `{output}' has both : and :: entries."
+                "*** target file `{}' has both : and :: entries.",
+                output.display(symtab)
             );
         }
 
         if let Some(primary_rule) = &mut self.primary_rule
             && !r.cmds.is_empty()
-            && !is_suffix_rule(&output)
+            && !is_suffix_rule(&output, symtab)
             && !r.is_double_colon
         {
             if FLAGS.werror_overriding_commands {
                 error_loc!(
+                    symtab,
                     r.cmd_loc.as_ref(),
-                    "*** overriding commands for target `{output}', previously defined at {}",
-                    primary_rule.cmd_loc.unwrap_or_default()
+                    "*** overriding commands for target `{}', previously defined at {}",
+                    output.display(symtab),
+                    primary_rule.cmd_loc.unwrap_or_default().display(symtab)
                 );
             } else {
                 warn_loc!(
+                    symtab,
                     r.cmd_loc.as_ref(),
-                    "warning: overriding commands for target `{output}'"
+                    "warning: overriding commands for target `{}'",
+                    output.display(symtab)
                 );
                 warn_loc!(
+                    symtab,
                     primary_rule.cmd_loc.as_ref(),
-                    "warning: ignoring old commands for target `{output}'"
+                    "warning: ignoring old commands for target `{}'",
+                    output.display(symtab)
                 )
             }
             *primary_rule = r.clone();
@@ -314,15 +339,25 @@ impl RuleMerger {
         Ok(())
     }
 
-    fn fill_dep_node_from_rule(&self, output: Symbol, r: &Rule, n: &mut DepNode) {
+    fn fill_dep_node_from_rule(
+        &self,
+        output: Symbol,
+        r: &Rule,
+        n: &mut DepNode,
+        symtab: &mut Symtab,
+    ) {
         if self.is_double_colon {
             n.cmds.extend(r.cmds.iter().cloned());
         }
 
         n.actual_inputs
-            .extend(apply_output_pattern(r, output, &r.inputs));
-        n.actual_order_only_inputs
-            .extend(apply_output_pattern(r, output, &r.order_only_inputs));
+            .extend(apply_output_pattern(r, output, &r.inputs, symtab));
+        n.actual_order_only_inputs.extend(apply_output_pattern(
+            r,
+            output,
+            &r.order_only_inputs,
+            symtab,
+        ));
 
         if !r.output_patterns.is_empty() {
             assert!(r.output_patterns.len() == 1);
@@ -344,15 +379,16 @@ impl RuleMerger {
         output: Symbol,
         pattern_rule: &Option<Arc<Rule>>,
         n: &Arc<Mutex<DepNode>>,
+        symtab: &mut Symtab,
     ) {
         let mut n = n.lock();
         if let Some(primary_rule) = &self.primary_rule {
             assert!(pattern_rule.is_none());
-            self.fill_dep_node_from_rule(output, primary_rule, &mut n);
+            self.fill_dep_node_from_rule(output, primary_rule, &mut n, symtab);
             self.fill_dep_node_loc(primary_rule, &mut n);
             n.cmds = primary_rule.cmds.clone();
         } else if let Some(pattern_rule) = pattern_rule {
-            self.fill_dep_node_from_rule(output, pattern_rule, &mut n);
+            self.fill_dep_node_from_rule(output, pattern_rule, &mut n, symtab);
             self.fill_dep_node_loc(pattern_rule, &mut n);
             n.cmds = pattern_rule.cmds.clone();
         }
@@ -363,7 +399,7 @@ impl RuleMerger {
             {
                 continue;
             }
-            self.fill_dep_node_from_rule(output, r, &mut n);
+            self.fill_dep_node_from_rule(output, r, &mut n, symtab);
             if n.loc.is_none() {
                 n.loc = Some(r.loc)
             }
@@ -373,7 +409,7 @@ impl RuleMerger {
             n.implicit_outputs.push(*sym);
             let merger = merger.lock();
             for r in &merger.rules {
-                self.fill_dep_node_from_rule(output, r, &mut n);
+                self.fill_dep_node_from_rule(output, r, &mut n, symtab);
             }
         }
 
@@ -387,6 +423,7 @@ type SuffixRuleMap = FxHashMap<Bytes, Vec<Arc<Rule>>>;
 
 struct DepBuilder<'a> {
     ev: &'a mut Evaluator,
+    ctx: &'a mut Context,
     rules: FxHashMap<Symbol, Arc<Mutex<RuleMerger>>>,
     rule_vars: FxHashMap<Symbol, Arc<Vars>>,
     cur_rule_vars: Option<Arc<Vars>>,
@@ -414,10 +451,16 @@ struct PickedRuleInfo {
 }
 
 impl<'a> DepBuilder<'a> {
-    fn new(ev: &'a mut Evaluator) -> Result<Self> {
+    fn new(ctx: &'a mut Context, ev: &'a mut Evaluator) -> Result<Self> {
         let rule_vars = std::mem::take(&mut ev.rule_vars);
+        let depfile_var_name = ctx.symtab.intern(".KATI_DEPFILE");
+        let implicit_outputs_var_name = ctx.symtab.intern(".KATI_IMPLICIT_OUTPUTS");
+        let ninja_pool_var_name = ctx.symtab.intern(".KATI_NINJA_POOL");
+        let validations_var_name = ctx.symtab.intern(".KATI_VALIDATIONS");
+        let tags_var_name = ctx.symtab.intern(".KATI_TAGS");
         let mut ret = Self {
             ev,
+            ctx,
             rules: FxHashMap::default(),
             rule_vars,
             cur_rule_vars: None,
@@ -430,11 +473,11 @@ impl<'a> DepBuilder<'a> {
             phony: FxHashSet::default(),
             restat: FxHashSet::default(),
             sandboxed: FxHashSet::default(),
-            depfile_var_name: intern(".KATI_DEPFILE"),
-            implicit_outputs_var_name: intern(".KATI_IMPLICIT_OUTPUTS"),
-            ninja_pool_var_name: intern(".KATI_NINJA_POOL"),
-            validations_var_name: intern(".KATI_VALIDATIONS"),
-            tags_var_name: intern(".KATI_TAGS"),
+            depfile_var_name,
+            implicit_outputs_var_name,
+            ninja_pool_var_name,
+            validations_var_name,
+            tags_var_name,
         };
         let _tr = ScopedTimeReporter::new("make dep (populate)");
         ret.populate_rules()?;
@@ -450,26 +493,31 @@ impl<'a> DepBuilder<'a> {
     }
 
     fn handle_special_targets(&mut self) {
-        if let Some((targets, _)) = self.get_rule_inputs(intern(".PHONY")) {
+        let phony_sym = self.ctx.symtab.intern(".PHONY");
+        if let Some((targets, _)) = self.get_rule_inputs(phony_sym) {
             for t in targets {
                 self.phony.insert(t);
             }
         }
-        if let Some((targets, _)) = self.get_rule_inputs(intern(".KATI_RESTAT")) {
+        let restat_sym = self.ctx.symtab.intern(".KATI_RESTAT");
+        if let Some((targets, _)) = self.get_rule_inputs(restat_sym) {
             for t in targets {
                 self.restat.insert(t);
             }
         }
-        if let Some((targets, _)) = self.get_rule_inputs(intern(".KATI_SANDBOXED")) {
+        let sandboxed_sym = self.ctx.symtab.intern(".KATI_SANDBOXED");
+        if let Some((targets, _)) = self.get_rule_inputs(sandboxed_sym) {
             for t in targets {
                 self.sandboxed.insert(t);
             }
         }
-        if let Some((targets, loc)) = self.get_rule_inputs(intern(".SUFFIXES")) {
+        let suffixes_sym = self.ctx.symtab.intern(".SUFFIXES");
+        if let Some((targets, loc)) = self.get_rule_inputs(suffixes_sym) {
             if targets.is_empty() {
                 self.suffix_rules.clear();
             } else {
                 warn_loc!(
+                    &self.ctx.symtab,
                     Some(&loc),
                     "kati doesn't support .SUFFIXES with prerequisites"
                 );
@@ -490,8 +538,9 @@ impl<'a> DepBuilder<'a> {
             ".ONESHELL",
         ];
         for p in unsupported_builtin_targets {
-            if let Some((_, loc)) = self.get_rule_inputs(intern(p)) {
-                warn_loc!(Some(&loc), "kati doesn't support {p}");
+            let p_sym = self.ctx.symtab.intern(p);
+            if let Some((_, loc)) = self.get_rule_inputs(p_sym) {
+                warn_loc!(&self.ctx.symtab, Some(&loc), "kati doesn't support {p}");
             }
         }
     }
@@ -507,7 +556,7 @@ impl<'a> DepBuilder<'a> {
         if FLAGS.gen_all_targets {
             let mut non_root_targets = FxHashSet::default();
             for (sym, merger) in &self.rules {
-                if is_special_target(sym) {
+                if is_special_target(sym, &self.ctx.symtab) {
                     continue;
                 }
                 for r in merger.lock().rules.iter() {
@@ -524,9 +573,11 @@ impl<'a> DepBuilder<'a> {
                 .rules
                 .keys()
                 .copied()
-                .filter(|t| !non_root_targets.contains(t) && !is_special_target(t))
+                .filter(|t| {
+                    !non_root_targets.contains(t) && !is_special_target(t, &self.ctx.symtab)
+                })
                 .collect::<Vec<_>>();
-            rule_keys.sort_by_cached_key(|k| k.as_bytes());
+            rule_keys.sort_by_cached_key(|k| self.ctx.symtab.as_bytes(*k));
             targets.extend(rule_keys);
         }
 
@@ -548,7 +599,8 @@ impl<'a> DepBuilder<'a> {
     fn exists(&self, target: Symbol) -> bool {
         self.rules.contains_key(&target)
             || self.phony.contains(&target)
-            || std::fs::exists(OsStr::from_bytes(&target.as_bytes())).is_ok_and(|v| v)
+            || std::fs::exists(OsStr::from_bytes(&self.ctx.symtab.as_bytes(target)))
+                .is_ok_and(|v| v)
     }
 
     fn get_rule_inputs(&self, s: Symbol) -> Option<(Vec<Symbol>, Loc)> {
@@ -591,28 +643,39 @@ impl<'a> DepBuilder<'a> {
             .collect();
         for (symbol, vars) in rule_var_symbols {
             let merger = self.rules[&symbol].clone();
-            if let Some(var) = vars.lookup(self.implicit_outputs_var_name) {
-                let implicit_outputs = var.read().eval_to_buf(self.ev)?;
+            if let Some(var) =
+                vars.lookup(self.implicit_outputs_var_name, &mut self.ctx.used_env_vars)
+            {
+                let implicit_outputs = var.read().eval_to_buf(self.ctx, self.ev)?;
 
                 for output in word_scanner(&implicit_outputs) {
-                    let sym = intern(implicit_outputs.slice_ref(trim_leading_curdir(output)));
+                    let sym = self
+                        .ctx
+                        .symtab
+                        .intern(implicit_outputs.slice_ref(trim_leading_curdir(output)));
                     let target_merger = self
                         .rules
                         .entry(sym)
                         .or_insert_with(RuleMerger::new)
                         .clone();
-                    target_merger
-                        .lock()
-                        .set_implicit_output(sym, symbol, merger.clone())?;
+                    target_merger.lock().set_implicit_output(
+                        sym,
+                        symbol,
+                        merger.clone(),
+                        &self.ctx.symtab,
+                    )?;
                     merger.lock().add_implicit_output(sym, target_merger);
                 }
             }
 
-            if let Some(var) = vars.lookup(self.validations_var_name) {
-                let validations = var.read().eval_to_buf(self.ev)?;
+            if let Some(var) = vars.lookup(self.validations_var_name, &mut self.ctx.used_env_vars) {
+                let validations = var.read().eval_to_buf(self.ctx, self.ev)?;
 
                 for validation in word_scanner(&validations) {
-                    let sym = intern(validations.slice_ref(trim_leading_curdir(validation)));
+                    let sym = self
+                        .ctx
+                        .symtab
+                        .intern(validations.slice_ref(trim_leading_curdir(validation)));
                     merger.lock().add_validation(sym);
                 }
             }
@@ -621,20 +684,27 @@ impl<'a> DepBuilder<'a> {
     }
 
     fn populate_suffix_rule(&mut self, rule: &Rule, output: Symbol) -> Result<bool> {
-        if !is_suffix_rule(&output) {
+        if !is_suffix_rule(&output, &self.ctx.symtab) {
             return Ok(false);
         }
 
         if FLAGS.werror_suffix_rules {
-            error_loc!(Some(&rule.loc), "*** suffix rules are obsolete: {output}");
+            error_loc!(
+                &self.ctx.symtab,
+                Some(&rule.loc),
+                "*** suffix rules are obsolete: {}",
+                output.display(&self.ctx.symtab)
+            );
         } else if FLAGS.warn_suffix_rules {
             warn_loc!(
+                &self.ctx.symtab,
                 Some(&rule.loc),
-                "warning: suffix rules are deprecated: {output}"
+                "warning: suffix rules are deprecated: {}",
+                output.display(&self.ctx.symtab)
             );
         }
 
-        let mut output = output.as_bytes();
+        let mut output = self.ctx.symtab.as_bytes(output);
         output.advance(1);
         let dot_index = memchr(b'.', &output).unwrap();
 
@@ -642,7 +712,7 @@ impl<'a> DepBuilder<'a> {
         let output_suffix = output.slice(dot_index + 1..);
         let mut r = rule.clone();
         r.inputs.clear();
-        r.inputs.push(intern(input_suffix));
+        r.inputs.push(self.ctx.symtab.intern(input_suffix));
         r.is_suffix_rule = true;
         self.suffix_rules
             .entry(output_suffix)
@@ -653,20 +723,20 @@ impl<'a> DepBuilder<'a> {
 
     fn populate_explicit_rule(&mut self, rule: Arc<Rule>) -> Result<()> {
         for output in &rule.outputs {
-            if self.first_rule.is_none() && !is_special_target(output) {
+            if self.first_rule.is_none() && !is_special_target(output, &self.ctx.symtab) {
                 self.first_rule = Some(*output);
             }
             self.rules
                 .entry(*output)
                 .or_insert_with(RuleMerger::new)
                 .lock()
-                .add_rule(*output, rule.clone())?;
+                .add_rule(*output, rule.clone(), &self.ctx.symtab)?;
             self.populate_suffix_rule(&rule, *output)?;
         }
         Ok(())
     }
 
-    fn is_ignorable_implicit_rule(rule: &Rule) -> bool {
+    fn is_ignorable_implicit_rule(rule: &Rule, symtab: &Symtab) -> bool {
         // As kati doesn't have RCS/SCCS related default rules, we can
         // safely ignore suppression for them.
         if rule.inputs.len() != 1 {
@@ -678,24 +748,28 @@ impl<'a> DepBuilder<'a> {
         if !rule.cmds.is_empty() {
             return false;
         }
-        let i = rule.inputs[0].as_bytes();
+        let i = symtab.as_bytes(rule.inputs[0]);
         let i = i.as_ref();
         i == b"RCS/%,v" || i == b"RCS/%" || i == b"%,v" || i == b"s.%" || i == b"SCCS/s.%"
     }
 
     fn populate_implicit_rule(&mut self, rule: Arc<Rule>) -> Result<()> {
         for output_pattern in &rule.output_patterns {
-            let op = output_pattern.as_bytes();
-            if op.as_ref() != b"%" || !Self::is_ignorable_implicit_rule(&rule) {
+            let op = self.ctx.symtab.as_bytes(*output_pattern);
+            if op.as_ref() != b"%" || !Self::is_ignorable_implicit_rule(&rule, &self.ctx.symtab) {
                 if FLAGS.werror_implicit_rules {
                     error_loc!(
+                        &self.ctx.symtab,
                         Some(&rule.loc),
-                        "*** implicit rules are obsolete: {output_pattern}"
+                        "*** implicit rules are obsolete: {}",
+                        output_pattern.display(&self.ctx.symtab)
                     );
                 } else if FLAGS.warn_implicit_rules {
                     warn_loc!(
+                        &self.ctx.symtab,
                         Some(&rule.loc),
-                        "warning: implicit rules are deprecated: {output_pattern}"
+                        "warning: implicit rules are deprecated: {}",
+                        output_pattern.display(&self.ctx.symtab)
                     );
                 }
 
@@ -719,15 +793,16 @@ impl<'a> DepBuilder<'a> {
         output: Symbol,
         n: Arc<Mutex<DepNode>>,
     ) -> Option<Arc<Rule>> {
-        let output_str = output.as_bytes();
+        let output_str = self.ctx.symtab.as_bytes(output);
         let mut matched = None;
         for output_pattern in &rule.output_patterns {
-            let pat = Pattern::new(output_pattern.as_bytes());
+            let pat = Pattern::new(self.ctx.symtab.as_bytes(*output_pattern));
             if pat.matches(&output_str) {
                 let mut ok = true;
                 for input in &rule.inputs {
-                    let buf = pat.append_subst(&output_str, &input.as_bytes());
-                    if !self.exists(intern(buf)) {
+                    let buf = pat.append_subst(&output_str, &self.ctx.symtab.as_bytes(*input));
+                    let sym = self.ctx.symtab.intern(buf);
+                    if !self.exists(sym) {
                         ok = false;
                         break;
                     }
@@ -744,13 +819,14 @@ impl<'a> DepBuilder<'a> {
         let mut rule = rule.clone();
         if rule.output_patterns.len() > 1 {
             // We should mark all other output patterns as used.
-            let pat = Pattern::new(matched.as_bytes());
+            let pat = Pattern::new(self.ctx.symtab.as_bytes(matched));
             for output_pattern in &rule.output_patterns {
                 if *output_pattern == matched {
                     continue;
                 }
-                let buf = pat.append_subst(&output_str, &output_pattern.as_bytes());
-                self.done.insert(intern(buf), n.clone());
+                let buf = pat.append_subst(&output_str, &self.ctx.symtab.as_bytes(*output_pattern));
+                let sym = self.ctx.symtab.intern(buf);
+                self.done.insert(sym, n.clone());
             }
             rule.output_patterns.clear();
             rule.output_patterns.push(matched);
@@ -792,7 +868,8 @@ impl<'a> DepBuilder<'a> {
         }
 
         let mut irules = Vec::new();
-        self.implicit_rules.get(&output.as_bytes(), &mut irules);
+        self.implicit_rules
+            .get(&self.ctx.symtab.as_bytes(output), &mut irules);
         for rule in irules.into_iter().rev() {
             let Some(pattern_rule) = self.can_pick_implicit_rule(&rule, output, n.clone()) else {
                 continue;
@@ -813,7 +890,7 @@ impl<'a> DepBuilder<'a> {
             });
         }
 
-        let output_str = output.as_bytes();
+        let output_str = self.ctx.symtab.as_bytes(output);
         let Some(output_suffix) = get_ext(&output_str) else {
             if rule_merger.is_some() {
                 return Some(PickedRuleInfo {
@@ -852,7 +929,7 @@ impl<'a> DepBuilder<'a> {
 
         for irule in found {
             assert!(irule.inputs.len() == 1);
-            let input = replace_suffix(output, &irule.inputs[0]);
+            let input = replace_suffix(output, &irule.inputs[0], &mut self.ctx.symtab);
             if !self.exists(input) {
                 continue;
             }
@@ -892,7 +969,11 @@ impl<'a> DepBuilder<'a> {
         mut output: Symbol,
         needed_by: Option<Symbol>,
     ) -> Result<Arc<Mutex<DepNode>>> {
-        log!("BuildPlan: {output} for {needed_by:?}");
+        log!(
+            "BuildPlan: {} for {:?}",
+            output.display(&self.ctx.symtab),
+            needed_by
+        );
 
         if let Some(found) = self.done.get(&output) {
             return Ok(found.clone());
@@ -921,16 +1002,22 @@ impl<'a> DepBuilder<'a> {
             // Update the picked_rule_info with the new values
             picked_rule_info = new_picked_rule_info;
         }
-        let output_str = output.as_bytes();
+        let output_str = self.ctx.symtab.as_bytes(output);
 
         if let Some(merger) = &picked_rule_info.merger {
-            merger
-                .lock()
-                .fill_dep_node(output, &picked_rule_info.pattern_rule, &n);
+            merger.lock().fill_dep_node(
+                output,
+                &picked_rule_info.pattern_rule,
+                &n,
+                &mut self.ctx.symtab,
+            );
         } else if picked_rule_info.pattern_rule.is_some() {
-            RuleMerger::new()
-                .lock()
-                .fill_dep_node(output, &picked_rule_info.pattern_rule, &n);
+            RuleMerger::new().lock().fill_dep_node(
+                output,
+                &picked_rule_info.pattern_rule,
+                &n,
+                &mut self.ctx.symtab,
+            );
         }
 
         let mut sv = Vec::new();
@@ -945,12 +1032,12 @@ impl<'a> DepBuilder<'a> {
                 let mut new_var = var.clone();
                 match var.read().assign_op {
                     Some(AssignOp::PlusEq) => {
-                        if let Some(old_var) = self.ev.lookup_var(*name)? {
-                            let mut s = old_var.read().eval_to_buf_mut(self.ev)?;
+                        if let Some(old_var) = self.ev.lookup_var(self.ctx, *name)? {
+                            let mut s = old_var.read().eval_to_buf_mut(self.ctx, self.ev)?;
                             if !s.is_empty() {
                                 s.put_u8(b' ')
                             }
-                            new_var.read().eval(self.ev, &mut s)?;
+                            new_var.read().eval(self.ctx, self.ev, &mut s)?;
                             new_var = Variable::with_simple_string(
                                 s.freeze(),
                                 old_var.read().origin(),
@@ -959,7 +1046,9 @@ impl<'a> DepBuilder<'a> {
                             );
                         }
                     }
-                    Some(AssignOp::QuestionEq) if self.ev.lookup_var(*name)?.is_some() => {
+                    Some(AssignOp::QuestionEq)
+                        if self.ev.lookup_var(self.ctx, *name)?.is_some() =>
+                    {
                         continue;
                     }
                     _ => {}
@@ -987,13 +1076,17 @@ impl<'a> DepBuilder<'a> {
         if FLAGS.warn_phony_looks_real && n.lock().is_phony && output_str.contains(&b'/') {
             if FLAGS.werror_phony_looks_real {
                 error_loc!(
+                    &self.ctx.symtab,
                     n.lock().loc.as_ref(),
-                    "*** PHONY target \"{output}\" looks like a real file (contains a \"/\")"
+                    "*** PHONY target \"{}\" looks like a real file (contains a \"/\")",
+                    output.display(&self.ctx.symtab)
                 );
             } else {
                 warn_loc!(
+                    &self.ctx.symtab,
                     n.lock().loc.as_ref(),
-                    "warning: PHONY target \"{output}\" looks like a real file (contains a \"/\")"
+                    "warning: PHONY target \"{}\" looks like a real file (contains a \"/\")",
+                    output.display(&self.ctx.symtab)
                 );
             }
         }
@@ -1009,13 +1102,17 @@ impl<'a> DepBuilder<'a> {
             if !found {
                 if FLAGS.werror_writable {
                     error_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "*** writing to readonly directory: \"{output}\""
+                        "*** writing to readonly directory: \"{}\"",
+                        output.display(&self.ctx.symtab)
                     );
                 } else {
                     warn_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "warning: writing to readonly directory: \"{output}\""
+                        "warning: writing to readonly directory: \"{}\"",
+                        output.display(&self.ctx.symtab)
                     );
                 }
             }
@@ -1025,17 +1122,21 @@ impl<'a> DepBuilder<'a> {
         for output in implicit_outputs {
             self.done.insert(output, n.clone());
 
-            let output_str = output.as_bytes();
+            let output_str = self.ctx.symtab.as_bytes(output);
             if FLAGS.warn_phony_looks_real && n.lock().is_phony && output_str.contains(&b'/') {
                 if FLAGS.werror_phony_looks_real {
                     error_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "*** PHONY target \"{output}\" looks like a real file (contains a \"/\")"
+                        "*** PHONY target \"{}\" looks like a real file (contains a \"/\")",
+                        output.display(&self.ctx.symtab)
                     );
                 } else {
                     warn_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "warning: PHONY target \"{output}\" looks like a real file (contains a \"/\")"
+                        "warning: PHONY target \"{}\" looks like a real file (contains a \"/\")",
+                        output.display(&self.ctx.symtab)
                     );
                 }
             }
@@ -1051,13 +1152,17 @@ impl<'a> DepBuilder<'a> {
                 if !found {
                     if FLAGS.werror_writable {
                         error_loc!(
+                            &self.ctx.symtab,
                             n.lock().loc.as_ref(),
-                            "*** writing to readonly directory: \"{output}\""
+                            "*** writing to readonly directory: \"{}\"",
+                            output.display(&self.ctx.symtab)
                         );
                     } else {
                         warn_loc!(
+                            &self.ctx.symtab,
                             n.lock().loc.as_ref(),
-                            "warning: writing to readonly directory: \"{output}\""
+                            "warning: writing to readonly directory: \"{}\"",
+                            output.display(&self.ctx.symtab)
                         );
                     }
                 }
@@ -1071,18 +1176,24 @@ impl<'a> DepBuilder<'a> {
 
             let mut is_phony = c.lock().is_phony;
             if !is_phony && !c.lock().has_rule && FLAGS.top_level_phony {
-                is_phony = !input.as_bytes().contains(&b'/');
+                is_phony = !self.ctx.symtab.as_bytes(input).contains(&b'/');
             }
             if !n.lock().is_phony && is_phony {
                 if FLAGS.werror_real_to_phony {
                     error_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "*** real file \"{output}\" depends on PHONY target \"{input}\""
+                        "*** real file \"{}\" depends on PHONY target \"{}\"",
+                        output.display(&self.ctx.symtab),
+                        input.display(&self.ctx.symtab)
                     );
                 } else if FLAGS.warn_real_to_phony {
                     warn_loc!(
+                        &self.ctx.symtab,
                         n.lock().loc.as_ref(),
-                        "warning: real file \"{output}\" depends on PHONY target \"{input}\""
+                        "warning: real file \"{}\" depends on PHONY target \"{}\"",
+                        output.display(&self.ctx.symtab),
+                        input.display(&self.ctx.symtab)
                     );
                 }
             }
@@ -1098,6 +1209,7 @@ impl<'a> DepBuilder<'a> {
         for validation in actual_validations {
             if !FLAGS.use_ninja_validations {
                 error_loc!(
+                    &self.ctx.symtab,
                     n.lock().loc.as_ref(),
                     ".KATI_VALIDATIONS not allowed without --use_ninja_validations"
                 );
@@ -1117,38 +1229,50 @@ impl<'a> DepBuilder<'a> {
             if n.deps.is_empty() && n.order_onlys.is_empty() {
                 if FLAGS.werror_real_no_cmds_or_deps {
                     error_loc!(
+                        &self.ctx.symtab,
                         n.loc.as_ref(),
-                        "*** target \"{output}\" has no commands or deps that could create it"
+                        "*** target \"{}\" has no commands or deps that could create it",
+                        output.display(&self.ctx.symtab)
                     );
                 } else if FLAGS.warn_real_no_cmds_or_deps {
                     warn_loc!(
+                        &self.ctx.symtab,
                         n.loc.as_ref(),
-                        "warning: target \"{output}\" has no commands or deps that could create it"
+                        "warning: target \"{}\" has no commands or deps that could create it",
+                        output.display(&self.ctx.symtab)
                     );
                 }
             } else if n.actual_inputs.len() == 1 {
                 if FLAGS.werror_real_no_cmds {
                     error_loc!(
+                        &self.ctx.symtab,
                         n.loc.as_ref(),
-                        "*** target \"{output}\" has no commands. Should \"{}\" be using .KATI_IMPLICIT_OUTPUTS?",
-                        n.actual_inputs[0]
+                        "*** target \"{}\" has no commands. Should \"{}\" be using .KATI_IMPLICIT_OUTPUTS?",
+                        output.display(&self.ctx.symtab),
+                        n.actual_inputs[0].display(&self.ctx.symtab)
                     );
                 } else if FLAGS.warn_real_no_cmds {
                     warn_loc!(
+                        &self.ctx.symtab,
                         n.loc.as_ref(),
-                        "warning: target \"{output}\" has no commands. Should \"{}\" be using .KATI_IMPLICIT_OUTPUTS?",
-                        n.actual_inputs[0]
+                        "warning: target \"{}\" has no commands. Should \"{}\" be using .KATI_IMPLICIT_OUTPUTS?",
+                        output.display(&self.ctx.symtab),
+                        n.actual_inputs[0].display(&self.ctx.symtab)
                     );
                 }
             } else if FLAGS.werror_real_no_cmds {
                 error_loc!(
+                    &self.ctx.symtab,
                     n.loc.as_ref(),
-                    "*** target \"{output}\" has no commands that could create output file. Is a dependency missing .KATI_IMPLICIT_OUTPUTS?"
+                    "*** target \"{}\" has no commands that could create output file. Is a dependency missing .KATI_IMPLICIT_OUTPUTS?",
+                    output.display(&self.ctx.symtab)
                 );
             } else if FLAGS.warn_real_no_cmds {
                 warn_loc!(
+                    &self.ctx.symtab,
                     n.loc.as_ref(),
-                    "warning: target \"{output}\" has no commands that could create output file. Is a dependency missing .KATI_IMPLICIT_OUTPUTS?"
+                    "warning: target \"{}\" has no commands that could create output file. Is a dependency missing .KATI_IMPLICIT_OUTPUTS?",
+                    output.display(&self.ctx.symtab)
                 );
             }
         }
@@ -1172,14 +1296,18 @@ impl<'a> DepBuilder<'a> {
     }
 }
 
-pub fn make_dep(ev: &mut Evaluator, targets: Vec<Symbol>) -> Result<Vec<NamedDepNode>> {
-    let mut db = DepBuilder::new(ev)?;
+pub fn make_dep(
+    ctx: &mut Context,
+    ev: &mut Evaluator,
+    targets: Vec<Symbol>,
+) -> Result<Vec<NamedDepNode>> {
+    let mut db = DepBuilder::new(ctx, ev)?;
     let _tr = ScopedTimeReporter::new("make dep (build)");
     db.build(targets)
 }
 
-pub fn is_special_target(output: &Symbol) -> bool {
-    let s = output.as_bytes();
+pub fn is_special_target(output: &Symbol, symtab: &Symtab) -> bool {
+    let s = symtab.as_bytes(*output);
     s.starts_with(b".") && !s[1..].starts_with(b".")
 }
 
@@ -1189,9 +1317,14 @@ mod tests {
 
     #[test]
     fn test_is_suffix_rule() {
-        assert!(is_suffix_rule(&intern(".c.o")));
-        assert!(!is_suffix_rule(&intern("foo")));
-        assert!(!is_suffix_rule(&intern(".co")));
-        assert!(!is_suffix_rule(&intern(".c.o.b")));
+        let mut ctx = Context::new();
+        let sym1 = ctx.symtab.intern(".c.o");
+        let sym2 = ctx.symtab.intern("foo");
+        let sym3 = ctx.symtab.intern(".co");
+        let sym4 = ctx.symtab.intern(".c.o.b");
+        assert!(is_suffix_rule(&sym1, &ctx.symtab));
+        assert!(!is_suffix_rule(&sym2, &ctx.symtab));
+        assert!(!is_suffix_rule(&sym3, &ctx.symtab));
+        assert!(!is_suffix_rule(&sym4, &ctx.symtab));
     }
 }

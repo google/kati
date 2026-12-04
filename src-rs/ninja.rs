@@ -19,7 +19,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::Result;
@@ -33,18 +33,16 @@ use crate::io::{dump_int, dump_string, dump_systemtime, dump_usize, dump_vec_str
 use crate::strutil::{basename, concat_dir, dirname, strip_ext, strip_ext_vec};
 use crate::{
     command::{Command, CommandEvaluator},
+    context::Context,
     dep::{DepNode, NamedDepNode, is_special_target},
     eval::Evaluator,
     expr::Evaluable,
     flags::FLAGS,
     strutil::{escape_shell, trim_left_space},
-    symtab::{Symbol, intern},
+    symtab::{Symbol, Symtab},
     timeutil::ScopedTimeReporter,
-    var::USED_ENV_VARS,
 };
 use crate::{error, file_cache};
-
-static OUT_SYM: LazyLock<Symbol> = LazyLock::new(|| intern("out"));
 
 fn find_command_line_flag(cmd: &[u8], name: &[u8]) -> Option<usize> {
     match memmem::find(cmd, name) {
@@ -148,6 +146,8 @@ struct NinjaNode {
 
 struct NinjaGenerator<'a> {
     ce: CommandEvaluator<'a>,
+    ctx: &'a mut Context,
+    out_sym: Symbol,
     done: FxHashSet<Symbol>,
     rule_id: usize,
     shell: Bytes,
@@ -160,12 +160,15 @@ struct NinjaGenerator<'a> {
 }
 
 impl<'a> NinjaGenerator<'a> {
-    fn new(ce: CommandEvaluator<'a>, start_time: SystemTime) -> Result<Self> {
-        let shell = Self::escape_ninja(&ce.ev.get_shell()?);
+    fn new(ctx: &'a mut Context, ce: CommandEvaluator<'a>, start_time: SystemTime) -> Result<Self> {
+        let shell = Self::escape_ninja(&ce.ev.get_shell(ctx)?);
         let shell_flags = Self::escape_ninja(&Bytes::from_static(ce.ev.get_shell_flag()));
         ce.ev.avoid_io = true;
+        let out_sym = ctx.symtab.intern("out");
         Ok(Self {
             ce,
+            ctx,
+            out_sym,
             done: FxHashSet::default(),
             rule_id: 0,
             shell,
@@ -217,7 +220,7 @@ impl<'a> NinjaGenerator<'a> {
 
         // A hack to exclude out phony target in Android. If this exists,
         // "ninja -t clean" tries to remove this directory and fails.
-        if FLAGS.detect_android_echo && output == *OUT_SYM {
+        if FLAGS.detect_android_echo && output == self.out_sym {
             return Ok(());
         }
 
@@ -228,11 +231,11 @@ impl<'a> NinjaGenerator<'a> {
 
         let _frame = self.ce.ev.enter(
             crate::eval::FrameType::Ninja,
-            output.as_bytes(),
+            self.ctx.symtab.as_bytes(output),
             loc.unwrap_or_default(),
         );
 
-        let commands = self.ce.eval(node)?;
+        let commands = self.ce.eval(self.ctx, node)?;
         let rule_id = if commands.is_empty() {
             None
         } else {
@@ -438,7 +441,7 @@ impl<'a> NinjaGenerator<'a> {
 
     fn get_depfile(&mut self, node: &DepNode, cmd_buf: &mut BytesMut) -> Result<Option<Bytes>> {
         if let Some(depfile_var) = node.depfile_var.clone() {
-            let depfile = depfile_var.read().eval_to_buf(self.ce.ev)?;
+            let depfile = depfile_var.read().eval_to_buf(self.ctx, self.ce.ev)?;
             return Ok(Some(depfile));
         }
         if !FLAGS.detect_depfiles {
@@ -472,11 +475,15 @@ impl<'a> NinjaGenerator<'a> {
         let rule_name_buf;
         let mut rule_name = "phony";
         let use_local_pool = FLAGS.remote_num_jobs > 0;
-        if is_special_target(&node.output) {
+        if is_special_target(&node.output, &self.ctx.symtab) {
             return Ok(());
         }
         if FLAGS.enable_debug {
-            writeln!(out, "# {}", node.loc.unwrap_or_default())?;
+            writeln!(
+                out,
+                "# {}",
+                node.loc.unwrap_or_default().display(&self.ctx.symtab)
+            )?;
         }
         if !commands.is_empty() {
             rule_name_buf = format!("rule{}", nn.rule_id.unwrap());
@@ -486,7 +493,7 @@ impl<'a> NinjaGenerator<'a> {
             let mut description = Bytes::from_static(b"build $out");
             let mut cmd_buf = BytesMut::new();
             Self::gen_shell_script(
-                &node.output.as_bytes(),
+                &self.ctx.symtab.as_bytes(node.output),
                 commands,
                 &mut cmd_buf,
                 &mut description,
@@ -544,14 +551,13 @@ impl<'a> NinjaGenerator<'a> {
         r.freeze()
     }
 
-    fn write_escaped_build_target(s: Symbol, out: &mut impl std::io::Write) -> Result<()> {
-        let bytes = s.as_bytes();
+    fn write_escaped_build_target_bytes(bytes: &[u8], out: &mut impl std::io::Write) -> Result<()> {
         if !bytes.iter().any(|&c| c == b'$' || c == b':' || c == b' ') {
-            out.write_all(&bytes)?;
+            out.write_all(bytes)?;
             return Ok(());
         }
         let mut r = Vec::with_capacity(bytes.len() + 8);
-        for &c in &bytes {
+        for &c in bytes {
             if c == b'$' || c == b':' || c == b' ' {
                 r.push(b'$');
             }
@@ -559,6 +565,15 @@ impl<'a> NinjaGenerator<'a> {
         }
         out.write_all(&r)?;
         Ok(())
+    }
+
+    fn write_escaped_build_target(
+        s: Symbol,
+        symtab: &Symtab,
+        out: &mut impl std::io::Write,
+    ) -> Result<()> {
+        let bytes = symtab.as_bytes(s);
+        Self::write_escaped_build_target_bytes(&bytes, out)
     }
 
     fn emit_build(
@@ -570,12 +585,12 @@ impl<'a> NinjaGenerator<'a> {
         out: &mut impl std::io::Write,
     ) -> Result<()> {
         out.write_all(b"build ")?;
-        Self::write_escaped_build_target(node.output, out)?;
+        Self::write_escaped_build_target(node.output, &self.ctx.symtab, out)?;
         if !node.implicit_outputs.is_empty() {
             out.write_all(b" |")?;
             for output in &node.implicit_outputs {
                 out.write_all(b" ")?;
-                Self::write_escaped_build_target(*output, out)?;
+                Self::write_escaped_build_target(*output, &self.ctx.symtab, out)?;
             }
         }
         out.write_all(b": ")?;
@@ -585,27 +600,27 @@ impl<'a> NinjaGenerator<'a> {
         }
         for (s, _) in &node.deps {
             out.write_all(b" ")?;
-            Self::write_escaped_build_target(*s, out)?;
+            Self::write_escaped_build_target(*s, &self.ctx.symtab, out)?;
         }
         if !node.order_onlys.is_empty() {
             out.write_all(b" ||")?;
             for (s, _) in &node.order_onlys {
                 out.write_all(b" ")?;
-                Self::write_escaped_build_target(*s, out)?;
+                Self::write_escaped_build_target(*s, &self.ctx.symtab, out)?;
             }
         }
         if !node.validations.is_empty() {
             out.write_all(b" |@")?;
             for (s, _) in &node.validations {
                 out.write_all(b" ")?;
-                Self::write_escaped_build_target(*s, out)?;
+                Self::write_escaped_build_target(*s, &self.ctx.symtab, out)?;
             }
         }
 
         out.write_all(b"\n")?;
 
         let pool = if let Some(ninja_pool_var) = &node.ninja_pool_var {
-            Some(ninja_pool_var.read().eval_to_buf(self.ce.ev)?)
+            Some(ninja_pool_var.read().eval_to_buf(self.ctx, self.ce.ev)?)
         } else {
             None
         };
@@ -628,7 +643,7 @@ impl<'a> NinjaGenerator<'a> {
             out.write_all(b" phony_output = true\n")?;
         }
         if let Some(tags_var) = &node.tags_var {
-            let tags = tags_var.read().eval_to_buf(self.ce.ev)?;
+            let tags = tags_var.read().eval_to_buf(self.ctx, self.ce.ev)?;
             if !tags.is_empty() {
                 out.write_all(b" tags = ")?;
                 out.write_all(&tags)?;
@@ -655,7 +670,7 @@ impl<'a> NinjaGenerator<'a> {
         if !self.used_envs.is_empty() {
             writeln!(out, "# Environment variables used:")?;
             for (key, value) in &self.used_envs {
-                write!(out, "# {key}=")?;
+                write!(out, "# {}=", key.display(&self.ctx.symtab))?;
                 out.write_all(value.as_bytes())?;
                 out.write_all(b"\n")?;
             }
@@ -684,25 +699,25 @@ impl<'a> NinjaGenerator<'a> {
             write!(out, "\ndefault ")?;
             if FLAGS.targets.is_empty() || FLAGS.gen_all_targets {
                 let default_out = self.default_target.lock().as_ref().unwrap().lock().output;
-                Self::write_escaped_build_target(default_out, &mut out)?;
+                Self::write_escaped_build_target(default_out, &self.ctx.symtab, &mut out)?;
             } else {
                 let mut empty = true;
                 for s in &FLAGS.targets {
                     if !empty {
                         out.write_all(b" ")?;
                     }
-                    Self::write_escaped_build_target(*s, &mut out)?;
+                    Self::write_escaped_build_target_bytes(s, &mut out)?;
                     empty = false;
                 }
             }
             out.write_all(b"\n")?;
         }
 
-        let mut used_env_vars = USED_ENV_VARS.lock().clone();
         // PATH changes $(shell).
-        used_env_vars.insert(intern("PATH"));
-        for e in used_env_vars {
-            let k = e.as_bytes();
+        let path_sym = self.ctx.symtab.intern("PATH");
+        self.ctx.used_env_vars.insert(path_sym);
+        for &e in &self.ctx.used_env_vars {
+            let k = self.ctx.symtab.as_bytes(e);
             let k = OsStr::from_bytes(&k);
             let val = std::env::var_os(k).unwrap();
             self.used_envs.insert(e, val);
@@ -722,12 +737,12 @@ impl<'a> NinjaGenerator<'a> {
             let exports = self.ce.ev.exports.clone();
             for (symbol, is_exported) in exports {
                 if is_exported {
-                    let val = self.ce.ev.eval_var(symbol)?;
-                    write!(out, "export '{symbol}'='")?;
+                    let val = self.ce.ev.eval_var(self.ctx, symbol)?;
+                    write!(out, "export '{}'='", symbol.display(&self.ctx.symtab))?;
                     out.write_all(&val)?;
                     writeln!(out, "'")?;
                 } else {
-                    writeln!(out, "unset '{symbol}'")?;
+                    writeln!(out, "unset '{}'", symbol.display(&self.ctx.symtab))?;
                 }
             }
         }
@@ -762,7 +777,7 @@ impl<'a> NinjaGenerator<'a> {
 
             dump_systemtime(&mut out, &self.start_time)?;
 
-            let makefiles = file_cache::get_all_filenames();
+            let makefiles = file_cache::get_all_filenames(self.ctx);
             dump_usize(&mut out, makefiles.len() + 1)?;
             dump_string(&mut out, self.kati_binary.as_bytes())?;
             let kati_binary_ts = std::fs::metadata(&self.kati_binary)
@@ -774,19 +789,20 @@ impl<'a> NinjaGenerator<'a> {
                 dump_systemtime(&mut out, &mtime)?;
             }
 
-            let undefined_vars = Evaluator::used_undefined_vars();
+            let undefined_vars = &self.ctx.used_undefined_vars;
             dump_usize(&mut out, undefined_vars.len())?;
-            for v in undefined_vars {
-                dump_string(&mut out, &v.as_bytes())?;
+            for &v in undefined_vars {
+                dump_string(&mut out, &self.ctx.symtab.as_bytes(v))?;
             }
             dump_usize(&mut out, self.used_envs.len())?;
             for (key, value) in &self.used_envs {
-                dump_string(&mut out, &key.as_bytes())?;
+                dump_string(&mut out, &self.ctx.symtab.as_bytes(*key))?;
                 dump_string(&mut out, value.as_bytes())?;
             }
 
-            let globs = crate::fileutil::GLOB_CACHE.lock();
-            let globs: Vec<(&Bytes, &crate::fileutil::GlobResults)> = globs
+            let globs: Vec<(&Bytes, &crate::fileutil::GlobResults)> = self
+                .ctx
+                .glob_cache
                 .iter()
                 .filter_map(|(key, files)| {
                     if files.is_err() {
@@ -802,7 +818,7 @@ impl<'a> NinjaGenerator<'a> {
                 dump_vec_string(&mut out, files)?;
             }
 
-            let crs = crate::func::COMMAND_RESULTS.lock();
+            let crs = &self.ctx.command_results;
             dump_usize(&mut out, crs.len())?;
             for cr in crs.iter() {
                 dump_int(&mut out, cr.op.as_int())?;
@@ -810,7 +826,7 @@ impl<'a> NinjaGenerator<'a> {
                 dump_string(&mut out, &cr.shellflag)?;
                 dump_string(&mut out, &cr.cmd)?;
                 dump_string(&mut out, &cr.result)?;
-                dump_string(&mut out, &cr.loc.filename.as_bytes())?;
+                dump_string(&mut out, &cr.loc.filename_bytes(&self.ctx.symtab))?;
                 dump_int(&mut out, cr.loc.line)?;
 
                 if cr.op == CommandOp::Find {
@@ -875,12 +891,14 @@ fn ninja_file(prefix: &str, suffix: &str) -> OsString {
 }
 
 pub fn generate_ninja(
+    ctx: &mut Context,
     nodes: &Vec<NamedDepNode>,
     ev: &mut Evaluator,
     orig_args: &[u8],
     start_time: SystemTime,
 ) -> Result<()> {
-    let mut ng = NinjaGenerator::new(CommandEvaluator::new(ev)?, start_time)?;
+    let ce = CommandEvaluator::new(ctx, ev)?;
+    let mut ng = NinjaGenerator::new(ctx, ce, start_time)?;
     ng.generate(nodes, orig_args)?;
     Ok(())
 }
