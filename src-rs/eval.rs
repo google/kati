@@ -490,7 +490,7 @@ impl Evaluator {
             let rhs = stmt.rhs.eval_to_buf(self, ctx)?;
             for name in word_scanner(&rhs) {
                 let name = ctx.symtab.intern(rhs.slice_ref(name));
-                let Some(var) = ctx.symtab.get_global_var(name) else {
+                let Some(var) = ctx.symtab.get_global_var(name, &mut ctx.used_env_vars) else {
                     error_loc!(
                         &ctx.symtab,
                         self.loc.as_ref(),
@@ -583,7 +583,12 @@ impl Evaluator {
         let vars_list_string = vars_list.eval_to_buf(self, ctx)?;
         for name in word_scanner(&vars_list_string) {
             let name = ctx.symtab.intern(vars_list_string.slice_ref(name));
-            let Some(var) = self.current_scope.as_ref().unwrap().lookup(name) else {
+            let Some(var) = self
+                .current_scope
+                .as_ref()
+                .unwrap()
+                .lookup(name, &mut ctx.used_env_vars)
+            else {
                 error_loc!(
                     &ctx.symtab,
                     self.loc.as_ref(),
@@ -993,7 +998,7 @@ impl Evaluator {
     }
 
     pub fn lookup_var_global(&self, name: Symbol, ctx: &mut Context) -> Option<Var> {
-        let v = ctx.symtab.get_global_var(name);
+        let v = ctx.symtab.get_global_var(name, &mut ctx.used_env_vars);
         if v.is_none() {
             ctx.used_undefined_vars.insert(name);
         }
@@ -1114,7 +1119,7 @@ impl Evaluator {
         let mut result = None;
 
         if let Some(current_scope) = &self.current_scope {
-            result = current_scope.lookup(name);
+            result = current_scope.lookup(name, &mut ctx.used_env_vars);
         }
 
         if result.is_none() {
@@ -1145,7 +1150,7 @@ impl Evaluator {
         ctx: &mut Context,
     ) -> Result<Option<Var>> {
         let result = if let Some(current_scope) = &self.current_scope {
-            current_scope.lookup(name)
+            current_scope.lookup(name, &mut ctx.used_env_vars)
         } else {
             self.lookup_var_global(name, ctx)
         };

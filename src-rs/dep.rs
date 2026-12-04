@@ -643,7 +643,9 @@ impl<'a> DepBuilder<'a> {
             .collect();
         for (symbol, vars) in rule_var_symbols {
             let merger = self.rules[&symbol].clone();
-            if let Some(var) = vars.lookup(self.implicit_outputs_var_name) {
+            if let Some(var) =
+                vars.lookup(self.implicit_outputs_var_name, &mut self.ctx.used_env_vars)
+            {
                 let implicit_outputs = var.read().eval_to_buf(self.ev, self.ctx)?;
 
                 for output in word_scanner(&implicit_outputs) {
@@ -666,7 +668,7 @@ impl<'a> DepBuilder<'a> {
                 }
             }
 
-            if let Some(var) = vars.lookup(self.validations_var_name) {
+            if let Some(var) = vars.lookup(self.validations_var_name, &mut self.ctx.used_env_vars) {
                 let validations = var.read().eval_to_buf(self.ev, self.ctx)?;
 
                 for validation in word_scanner(&validations) {
