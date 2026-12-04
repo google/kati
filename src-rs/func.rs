@@ -25,7 +25,6 @@ use std::{
 
 use anyhow::Result;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use parking_lot::Mutex;
 
 use crate::{
     collect_stats, collect_stats_with_slow_report,
@@ -830,9 +829,6 @@ fn should_store_command_result(cmd: &[u8]) -> bool {
     true
 }
 
-pub static COMMAND_RESULTS: LazyLock<Mutex<Vec<CommandResult>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
-
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum CommandOp {
     Shell,
@@ -908,7 +904,7 @@ fn shell_func(
     let (exit_code, output, fc) = shell_func_impl(&shell, shellflag, &cmd, &loc, &ctx.symtab)?;
     out.put_slice(&output);
     if should_store_command_result(&cmd) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: if fc.is_some() {
                 CommandOp::Find
             } else {
@@ -1188,13 +1184,14 @@ fn error_func(
 
 fn file_read_func(
     ev: &mut Evaluator,
+    ctx: &mut Context,
     filename: &OsStr,
     out: &mut BytesMut,
     rerun: bool,
 ) -> Result<()> {
     if !std::fs::exists(filename)? {
         if should_store_command_result(filename.as_bytes()) {
-            COMMAND_RESULTS.lock().push(CommandResult {
+            ctx.command_results.push(CommandResult {
                 op: CommandOp::ReadMissing,
                 shell: Bytes::new(),
                 shellflag: Bytes::new(),
@@ -1214,7 +1211,7 @@ fn file_read_func(
     let buf = Bytes::from(buf);
 
     if rerun && should_store_command_result(filename.as_bytes()) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: CommandOp::Read,
             shell: Bytes::new(),
             shellflag: Bytes::new(),
@@ -1230,6 +1227,7 @@ fn file_read_func(
 
 fn file_write_func(
     ev: &mut Evaluator,
+    ctx: &mut Context,
     filename: &OsStr,
     append: bool,
     text: Bytes,
@@ -1246,7 +1244,7 @@ fn file_write_func(
     }
 
     if rerun && should_store_command_result(filename.as_bytes()) {
-        COMMAND_RESULTS.lock().push(CommandResult {
+        ctx.command_results.push(CommandResult {
             op: CommandOp::Write,
             shell: Bytes::new(),
             shellflag: Bytes::new(),
@@ -1292,7 +1290,7 @@ fn file_func_impl(
         }
 
         let filename = <OsStr as OsStrExt>::from_bytes(filename);
-        file_read_func(ev, filename, out, rerun)?;
+        file_read_func(ev, ctx, filename, out, rerun)?;
     } else if filename[0] == b'>' {
         let append = filename.starts_with(b">>");
         let filename = trim_left_space(&filename[if append { 2 } else { 1 }..]);
@@ -1309,7 +1307,7 @@ fn file_func_impl(
         }
 
         let filename = <OsStr as OsStrExt>::from_bytes(filename);
-        file_write_func(ev, filename, append, text.freeze(), rerun)?;
+        file_write_func(ev, ctx, filename, append, text.freeze(), rerun)?;
     } else {
         error_loc!(
             &ctx.symtab,
