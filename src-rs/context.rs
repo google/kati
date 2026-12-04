@@ -14,13 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use crate::symtab::Symtab;
+use fxhash::FxHashMap;
+
+use crate::{
+    func::{FUNC_INFO, FuncInfo},
+    symtab::Symtab,
+};
 
 // Context holds what are essentially global variables in one
 // easily-passed-around struct, to avoid locks that would be
 // necessary for true rust global variables.
 pub struct Context {
     pub symtab: Symtab,
+    func_info_map: FxHashMap<&'static [u8], &'static FuncInfo>,
 }
 
 // This default impl is just because clippy will complain
@@ -35,6 +41,10 @@ impl Context {
     pub fn new() -> Self {
         Self {
             symtab: Symtab::new(),
+            func_info_map: FUNC_INFO.iter().map(|f| (f.name, f)).collect(),
         }
+    }
+    pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {
+        self.func_info_map.get(name).copied()
     }
 }

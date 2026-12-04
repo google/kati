@@ -23,7 +23,7 @@ use memchr::memchr;
 use crate::context::Context;
 use crate::eval::{Evaluator, FrameType};
 use crate::flags::FLAGS;
-use crate::func::{FuncInfo, get_func_info};
+use crate::func::FuncInfo;
 use crate::loc::Loc;
 use crate::strutil::{Pattern, WordWriter, trim_right_space, trim_suffix, word_scanner};
 use crate::symtab::{Symbol, Symtab};
@@ -431,7 +431,7 @@ fn parse_dollar(
         if t.first() == Some(&b' ') || t.first() == Some(&b'\\') {
             // ${func ...}
             if let Value::Literal(_, lit) = &*vname {
-                if let Some(fi) = get_func_info(lit) {
+                if let Some(fi) = ctx.get_func_info(lit) {
                     let (idx, args) = parse_func(loc, fi, s, i + 1, terms, ctx)?;
                     return Ok((
                         idx,
@@ -769,7 +769,7 @@ mod tests {
             parse_expr(&mut Loc::default(), s, ParseExprOpt::Define, &mut ctx).unwrap(),
             Arc::new(Value::Func {
                 loc: Loc::default(),
-                fi: get_func_info(b"eval").unwrap(),
+                fi: ctx.get_func_info(b"eval").unwrap(),
                 args: vec![Arc::new(Value::List(
                     Some(Loc::default()),
                     vec![
@@ -812,7 +812,7 @@ mod tests {
                 26,
                 Arc::new(Value::Func {
                     loc: Loc::default(),
-                    fi: get_func_info(b"info").unwrap(),
+                    fi: ctx.get_func_info(b"info").unwrap(),
                     args: vec![Arc::new(Value::Literal(
                         None,
                         Bytes::from_static(b"***   - Re-execute")
@@ -832,7 +832,7 @@ mod tests {
                 53,
                 Arc::new(Value::Func {
                     loc: Loc::default(),
-                    fi: get_func_info(b"info").unwrap(),
+                    fi: ctx.get_func_info(b"info").unwrap(),
                     args: vec![Arc::new(Value::Literal(
                         None,
                         Bytes::from_static(b"***   - Re-execute envsetup (\". envsetup.sh\")")
@@ -855,7 +855,7 @@ mod tests {
             .unwrap(),
             Arc::new(Value::Func {
                 loc: Loc::default(),
-                fi: get_func_info(b"call").unwrap(),
+                fi: ctx.get_func_info(b"call").unwrap(),
                 args: vec![
                     Arc::new(Value::Literal(None, Bytes::from_static(b"to-lower"))),
                     Arc::new(Value::SymRef(Loc::default(), ctx.symtab.intern("upper"))),
@@ -877,7 +877,7 @@ mod tests {
             .unwrap(),
             Arc::new(Value::Func {
                 loc: Loc::default(),
-                fi: get_func_info(b"subst").unwrap(),
+                fi: ctx.get_func_info(b"subst").unwrap(),
                 args: vec![
                     Arc::new(Value::SymRef(Loc::default(), ctx.symtab.intern("space"))),
                     Arc::new(Value::Literal(None, Bytes::from_static(b"$"))),
