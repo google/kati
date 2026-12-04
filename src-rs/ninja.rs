@@ -819,7 +819,7 @@ impl<'a> NinjaGenerator<'a> {
                 dump_vec_string(&mut out, files)?;
             }
 
-            let crs = crate::func::COMMAND_RESULTS.lock();
+            let crs = &self.ctx.command_results;
             dump_usize(&mut out, crs.len())?;
             for cr in crs.iter() {
                 dump_int(&mut out, cr.op.as_int())?;
