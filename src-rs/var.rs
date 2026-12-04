@@ -542,9 +542,6 @@ pub fn set_shell_status_var(status: i32) {
     *SHELL_STATUS.lock() = Some(status)
 }
 
-pub static USED_ENV_VARS: LazyLock<Mutex<FxHashSet<Symbol>>> =
-    LazyLock::new(|| Mutex::new(FxHashSet::default()));
-
 pub struct Vars(pub Mutex<FxHashMap<Symbol, Var>>);
 
 impl Default for Vars {
@@ -563,11 +560,11 @@ impl Vars {
         self.0.lock().is_empty()
     }
 
-    pub fn lookup(&self, sym: Symbol) -> Option<Var> {
+    pub fn lookup(&self, sym: Symbol, used_env_vars: &mut FxHashSet<Symbol>) -> Option<Var> {
         let ret = self.0.lock().get(&sym).cloned()?;
         match ret.read().origin() {
             VarOrigin::Environment | VarOrigin::EnvironmentOverride => {
-                USED_ENV_VARS.lock().insert(sym);
+                used_env_vars.insert(sym);
             }
             _ => {}
         }

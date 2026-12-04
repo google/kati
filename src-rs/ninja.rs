@@ -41,7 +41,6 @@ use crate::{
     strutil::{escape_shell, trim_left_space},
     symtab::{Symbol, Symtab},
     timeutil::ScopedTimeReporter,
-    var::USED_ENV_VARS,
 };
 use crate::{error, file_cache};
 
@@ -714,10 +713,10 @@ impl<'a> NinjaGenerator<'a> {
             out.write_all(b"\n")?;
         }
 
-        let mut used_env_vars = USED_ENV_VARS.lock().clone();
         // PATH changes $(shell).
-        used_env_vars.insert(self.ctx.symtab.intern("PATH"));
-        for e in used_env_vars {
+        let path_sym = self.ctx.symtab.intern("PATH");
+        self.ctx.used_env_vars.insert(path_sym);
+        for &e in &self.ctx.used_env_vars {
             let k = self.ctx.symtab.as_bytes(e);
             let k = OsStr::from_bytes(&k);
             let val = std::env::var_os(k).unwrap();

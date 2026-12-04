@@ -31,6 +31,7 @@ pub struct Context {
     pub glob_cache: GlobCache,
     pub command_results: Vec<CommandResult>,
     pub used_undefined_vars: FxHashSet<Symbol>,
+    pub used_env_vars: FxHashSet<Symbol>,
 }
 
 // This default impl is just because clippy will complain
@@ -49,6 +50,7 @@ impl Context {
             glob_cache: GlobCache::default(),
             command_results: Vec::new(),
             used_undefined_vars: FxHashSet::default(),
+            used_env_vars: FxHashSet::default(),
         }
     }
     pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {

@@ -159,11 +159,15 @@ impl Symtab {
         self.symbol_data.get(sym.0.get())?.clone()
     }
 
-    pub fn get_global_var(&self, sym: Symbol) -> Option<Var> {
+    pub fn get_global_var(
+        &self,
+        sym: Symbol,
+        used_env_vars: &mut fxhash::FxHashSet<Symbol>,
+    ) -> Option<Var> {
         let v = self.symbol_data.get(sym.0.get())?.clone()?;
         match v.read().origin() {
             VarOrigin::Environment | VarOrigin::EnvironmentOverride => {
-                crate::var::USED_ENV_VARS.lock().insert(sym);
+                used_env_vars.insert(sym);
             }
             _ => {}
         }
