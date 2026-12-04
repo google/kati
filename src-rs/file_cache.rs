@@ -16,57 +16,40 @@ limitations under the License.
 
 use std::{
     ffi::{OsStr, OsString},
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Result;
 use fxhash::FxHashMap;
-use parking_lot::Mutex;
 
 use crate::{context::Context, file::Makefile};
 
-static CACHE: LazyLock<Mutex<MakefileCacheManager>> = LazyLock::new(|| {
-    Mutex::new(MakefileCacheManager {
-        cache: FxHashMap::default(),
-        extra_file_deps: FxHashMap::default(),
-    })
-});
-
-struct MakefileCacheManager {
+#[derive(Default)]
+pub struct MakefileCacheManager {
     cache: FxHashMap<OsString, Option<Arc<Makefile>>>,
     extra_file_deps: FxHashMap<OsString, SystemTime>,
 }
 
-impl MakefileCacheManager {
-    fn get_makefile(
-        &mut self,
-        filename: &OsStr,
-        ctx: &mut Context,
-    ) -> Result<Option<Arc<Makefile>>> {
-        if let Some(mk) = self.cache.get(filename) {
-            return Ok(mk.clone());
-        }
-        let filename = filename.to_os_string();
-        let mk = Makefile::from_file(&filename, ctx)?;
-        self.cache.insert(filename, mk.clone());
-        Ok(mk)
-    }
-}
-
 pub fn get_makefile(filename: &OsStr, ctx: &mut Context) -> Result<Option<Arc<Makefile>>> {
-    CACHE.lock().get_makefile(filename, ctx)
+    if let Some(mk) = ctx.makefile_cache.cache.get(filename) {
+        return Ok(mk.clone());
+    }
+    let filename = filename.to_os_string();
+    let mk = Makefile::from_file(&filename, ctx)?;
+    ctx.makefile_cache.cache.insert(filename, mk.clone());
+    Ok(mk)
 }
 
-pub fn add_extra_file_dep(filename: OsString) {
+pub fn add_extra_file_dep(filename: OsString, ctx: &mut Context) {
     let mtime = std::fs::metadata(&filename)
         .and_then(|m| m.modified())
         .unwrap_or(UNIX_EPOCH);
-    CACHE.lock().extra_file_deps.insert(filename, mtime);
+    ctx.makefile_cache.extra_file_deps.insert(filename, mtime);
 }
 
-pub fn get_all_filenames() -> FxHashMap<OsString, SystemTime> {
-    let manager = CACHE.lock();
+pub fn get_all_filenames(ctx: &Context) -> FxHashMap<OsString, SystemTime> {
+    let manager = &ctx.makefile_cache;
     let mut ret = FxHashMap::default();
     for (p, mk) in &manager.cache {
         let mtime = mk
