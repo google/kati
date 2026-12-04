@@ -790,9 +790,9 @@ impl<'a> NinjaGenerator<'a> {
                 dump_systemtime(&mut out, &mtime)?;
             }
 
-            let undefined_vars = Evaluator::used_undefined_vars();
+            let undefined_vars = &self.ctx.used_undefined_vars;
             dump_usize(&mut out, undefined_vars.len())?;
-            for v in undefined_vars {
+            for &v in undefined_vars {
                 dump_string(&mut out, &self.ctx.symtab.as_bytes(v))?;
             }
             dump_usize(&mut out, self.used_envs.len())?;

@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::BufWriter;
 use std::os::unix::ffi::OsStrExt;
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 
 use anyhow::{Context as _, Result};
 use bytes::{Buf, Bytes};
@@ -251,9 +251,6 @@ impl IncludeGraph {
     }
 }
 
-static USED_UNDEFINED_VARS: LazyLock<Mutex<FxHashSet<Symbol>>> =
-    LazyLock::new(|| Mutex::new(FxHashSet::default()));
-
 pub struct Evaluator {
     pub rule_vars: FxHashMap<Symbol, Arc<Vars>>,
     pub rules: Vec<Rule>,
@@ -431,7 +428,7 @@ impl Evaluator {
                 result = Variable::new_recursive(rhs_v, origin, current_frame, self.loc, orig_rhs);
             }
             AssignOp::PlusEq => {
-                prev = self.lookup_var_in_current_scope(lhs, &ctx.symtab)?;
+                prev = self.lookup_var_in_current_scope(lhs, ctx)?;
                 if let Some(prev) = prev.clone() {
                     if prev.read().readonly {
                         error_loc!(
@@ -462,7 +459,7 @@ impl Evaluator {
                 }
             }
             AssignOp::QuestionEq => {
-                prev = self.lookup_var_in_current_scope(lhs, &ctx.symtab)?;
+                prev = self.lookup_var_in_current_scope(lhs, ctx)?;
                 if let Some(prev) = prev.clone() {
                     result = prev;
                     needs_assign = false;
@@ -818,7 +815,7 @@ impl Evaluator {
                     );
                 }
                 let lhs = ctx.symtab.intern(var_name.slice_ref(lhs));
-                if let Some(v) = self.lookup_var_in_current_scope(lhs, &ctx.symtab)? {
+                if let Some(v) = self.lookup_var_in_current_scope(lhs, ctx)? {
                     let v = v.read();
                     v.used(self, &ctx.symtab, &lhs)?;
                     v.string()?.is_empty() == (stmt.op == CondOp::Ifndef)
@@ -863,7 +860,7 @@ impl Evaluator {
 
         let v = fname.slice_ref(trim_leading_curdir(fname));
         let makefile_list_sym = ctx.symtab.makefile_list_sym;
-        if let Some(var_list) = self.lookup_var(makefile_list_sym, &ctx.symtab)? {
+        if let Some(var_list) = self.lookup_var(makefile_list_sym, ctx)? {
             var_list
                 .write()
                 .append_str(&v, self.current_frame_opt(), &ctx.symtab)?;
@@ -995,10 +992,10 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn lookup_var_global(&self, name: Symbol, symtab: &Symtab) -> Option<Var> {
-        let v = symtab.get_global_var(name);
+    pub fn lookup_var_global(&self, name: Symbol, ctx: &mut Context) -> Option<Var> {
+        let v = ctx.symtab.get_global_var(name);
         if v.is_none() {
-            USED_UNDEFINED_VARS.lock().insert(name);
+            ctx.used_undefined_vars.insert(name);
         }
         v
     }
@@ -1094,14 +1091,14 @@ impl Evaluator {
         Ok(())
     }
 
-    pub fn lookup_var_for_eval(&mut self, name: Symbol, symtab: &Symtab) -> Result<Option<Var>> {
-        if let Some(var) = self.lookup_var(name, symtab)? {
+    pub fn lookup_var_for_eval(&mut self, name: Symbol, ctx: &mut Context) -> Result<Option<Var>> {
+        if let Some(var) = self.lookup_var(name, ctx)? {
             if !self.symbols_for_eval.insert(name) {
                 error_loc!(
-                    symtab,
+                    &ctx.symtab,
                     var.read().loc().as_ref(),
                     "*** Recursive variable \"{}\" references itself (eventually).",
-                    name.display(symtab)
+                    name.display(&ctx.symtab)
                 );
             }
             return Ok(Some(var));
@@ -1113,7 +1110,7 @@ impl Evaluator {
         self.symbols_for_eval.remove(&name);
     }
 
-    pub fn lookup_var(&mut self, name: Symbol, symtab: &Symtab) -> Result<Option<Var>> {
+    pub fn lookup_var(&mut self, name: Symbol, ctx: &mut Context) -> Result<Option<Var>> {
         let mut result = None;
 
         if let Some(current_scope) = &self.current_scope {
@@ -1121,10 +1118,10 @@ impl Evaluator {
         }
 
         if result.is_none() {
-            result = self.lookup_var_global(name, symtab);
+            result = self.lookup_var_global(name, ctx);
         }
 
-        self.trace_variable_lookup("lookup", &name, &result, symtab)?;
+        self.trace_variable_lookup("lookup", &name, &result, &ctx.symtab)?;
         Ok(result)
     }
 
@@ -1145,15 +1142,15 @@ impl Evaluator {
     pub fn lookup_var_in_current_scope(
         &mut self,
         name: Symbol,
-        symtab: &Symtab,
+        ctx: &mut Context,
     ) -> Result<Option<Var>> {
         let result = if let Some(current_scope) = &self.current_scope {
             current_scope.lookup(name)
         } else {
-            self.lookup_var_global(name, symtab)
+            self.lookup_var_global(name, ctx)
         };
 
-        self.trace_variable_lookup("scope lookup", &name, &result, symtab)?;
+        self.trace_variable_lookup("scope lookup", &name, &result, &ctx.symtab)?;
         Ok(result)
     }
 
@@ -1166,7 +1163,7 @@ impl Evaluator {
     }
 
     pub fn eval_var(&mut self, name: Symbol, ctx: &mut Context) -> Result<Bytes> {
-        if let Some(var) = self.lookup_var(name, &ctx.symtab)? {
+        if let Some(var) = self.lookup_var(name, ctx)? {
             var.read().eval_to_buf(self, ctx)
         } else {
             Ok(Bytes::new())
@@ -1213,9 +1210,5 @@ impl Evaluator {
 
         graph.dump_json(&mut w)?;
         Ok(())
-    }
-
-    pub fn used_undefined_vars() -> FxHashSet<Symbol> {
-        USED_UNDEFINED_VARS.lock().clone()
     }
 }

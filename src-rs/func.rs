@@ -738,7 +738,7 @@ fn value_func(
 ) -> Result<()> {
     let var_name = args[0].eval_to_buf(ev, ctx)?;
     let sym = ctx.symtab.intern(var_name);
-    let Some(var) = ev.lookup_var(sym, &ctx.symtab)? else {
+    let Some(var) = ev.lookup_var(sym, ctx)? else {
         return Ok(());
     };
     out.put_slice(&var.read().string()?);
@@ -960,7 +960,7 @@ fn call_func(
     let func_name_buf = args[0].eval_to_buf(ev, ctx)?;
     let func_name_buf = func_name_buf.slice_ref(trim_space(&func_name_buf));
     let func_sym = ctx.symtab.intern(func_name_buf.clone());
-    let func = ev.lookup_var(func_sym, &ctx.symtab)?;
+    let func = ev.lookup_var(func_sym, ctx)?;
     if let Some(func) = &func {
         let func = func.read();
         func.used(ev, &ctx.symtab, &func_sym)?;
@@ -1005,7 +1005,7 @@ fn call_func(
             )?);
         } else {
             // We need to blank further automatic vars
-            let v = match ev.lookup_var(tmpvar_name_sym, &ctx.symtab) {
+            let v = match ev.lookup_var(tmpvar_name_sym, ctx) {
                 Ok(Some(v)) => v,
                 Ok(None) => break,
                 Err(e) => {
@@ -1087,7 +1087,7 @@ fn origin_func(
 ) -> Result<()> {
     let var_name = args[0].eval_to_buf(ev, ctx)?;
     let sym = ctx.symtab.intern(var_name);
-    if let Some(var) = ev.lookup_var(sym, &ctx.symtab)? {
+    if let Some(var) = ev.lookup_var(sym, ctx)? {
         let orig = var.read().origin();
         out.put_slice(crate::var::get_origin_str(orig).as_bytes());
     } else {
@@ -1104,7 +1104,7 @@ fn flavor_func(
 ) -> Result<()> {
     let var_name = args[0].eval_to_buf(ev, ctx)?;
     let sym = ctx.symtab.intern(var_name);
-    if let Some(var) = ev.lookup_var(sym, &ctx.symtab)? {
+    if let Some(var) = ev.lookup_var(sym, ctx)? {
         out.put_slice(var.read().flavor().as_bytes());
     } else {
         out.put_slice(b"undefined");
@@ -1694,7 +1694,7 @@ fn debug_func(
     for tok in word_scanner(&a) {
         let tok = a.slice_ref(tok);
         let tok = ctx.symtab.intern(tok);
-        let Some(v) = ev.lookup_var(tok, &ctx.symtab)? else {
+        let Some(v) = ev.lookup_var(tok, ctx)? else {
             println!("{loc}: Variable {tok:?} is undefined");
             continue;
         };

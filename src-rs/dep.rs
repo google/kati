@@ -1030,7 +1030,7 @@ impl<'a> DepBuilder<'a> {
                 let mut new_var = var.clone();
                 match var.read().assign_op {
                     Some(AssignOp::PlusEq) => {
-                        if let Some(old_var) = self.ev.lookup_var(*name, &self.ctx.symtab)? {
+                        if let Some(old_var) = self.ev.lookup_var(*name, self.ctx)? {
                             let mut s = old_var.read().eval_to_buf_mut(self.ev, self.ctx)?;
                             if !s.is_empty() {
                                 s.put_u8(b' ')
@@ -1045,7 +1045,7 @@ impl<'a> DepBuilder<'a> {
                         }
                     }
                     Some(AssignOp::QuestionEq)
-                        if self.ev.lookup_var(*name, &self.ctx.symtab)?.is_some() =>
+                        if self.ev.lookup_var(*name, self.ctx)?.is_some() =>
                     {
                         continue;
                     }
