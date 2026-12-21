@@ -685,19 +685,21 @@ impl<'a> Parser<'a> {
 
     fn handle_make_directive(&mut self, line: &Bytes) -> Result<bool> {
         let directive = Parser::get_directive(line);
-        let rest = line.slice_ref(trim_right_space(Parser::remove_comment(trim_left_space(
-            &line[directive.len()..],
-        ))));
+        let rest = || {
+            line.slice_ref(trim_right_space(Parser::remove_comment(trim_left_space(
+                &line[directive.len()..],
+            ))))
+        };
         match directive {
-            b"include" | b"-include" | b"sinclude" => self.parse_include(rest, directive)?,
-            b"define" => self.parse_define(rest)?,
-            b"ifdef" | b"ifndef" => self.parse_ifdef(rest, directive)?,
-            b"ifeq" | b"ifneq" => self.parse_ifeq(rest, directive)?,
-            b"else" => self.parse_else(rest)?,
-            b"endif" => self.parse_endif(rest)?,
-            b"override" => self.parse_override(rest)?,
-            b"export" => self.parse_export(rest)?,
-            b"unexport" => self.parse_unexport(&rest)?,
+            b"include" | b"-include" | b"sinclude" => self.parse_include(rest(), directive)?,
+            b"define" => self.parse_define(rest())?,
+            b"ifdef" | b"ifndef" => self.parse_ifdef(rest(), directive)?,
+            b"ifeq" | b"ifneq" => self.parse_ifeq(rest(), directive)?,
+            b"else" => self.parse_else(rest())?,
+            b"endif" => self.parse_endif(rest())?,
+            b"override" => self.parse_override(rest())?,
+            b"export" => self.parse_export(rest())?,
+            b"unexport" => self.parse_unexport(&rest())?,
             _ => return Ok(false),
         }
         Ok(true)
