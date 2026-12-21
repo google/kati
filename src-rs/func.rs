@@ -28,7 +28,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::{
     collect_stats, collect_stats_with_slow_report,
-    context::Context,
+    context::{Context, ScopedGlobalVars},
     error_loc,
     eval::{Evaluator, ExportAllowed, FrameType},
     expr::{Evaluable, Value},
@@ -44,7 +44,7 @@ use crate::{
         Pattern, PatternSlice, WordWriter, echo_escape, format_for_command_substitution,
         has_path_prefix, is_space_byte, normalize_path, trim_left_space, trim_space, word_scanner,
     },
-    symtab::{ScopedGlobalVar, Symtab},
+    symtab::Symtab,
     var::{Var, VarOrigin, Variable},
     warn_loc,
 };
@@ -981,7 +981,8 @@ fn call_func(
             None,
         ));
     }
-    let mut sv = Vec::with_capacity(av.len() + 2);
+    let mut av = av.into_iter();
+    let mut ctx = ctx.scoped_global_vars();
     let mut i = 1usize;
     loop {
         let tmpvar_name_sym = if i < 10 {
@@ -997,53 +998,30 @@ fn call_func(
             }
             ctx.symtab.intern(Bytes::copy_from_slice(&num_buf[pos..]))
         };
-        if let Some(a) = av.get(i - 1) {
-            sv.push(ScopedGlobalVar::new(
-                &mut ctx.symtab,
-                tmpvar_name_sym,
-                a.clone(),
-            )?);
+        if let Some(a) = av.next() {
+            ScopedGlobalVars::set(&mut ctx, tmpvar_name_sym, a);
         } else {
             // We need to blank further automatic vars
-            let v = match ev.lookup_var(ctx, tmpvar_name_sym) {
-                Ok(Some(v)) => v,
-                Ok(None) => break,
-                Err(e) => {
-                    for s in sv.into_iter().rev() {
-                        s.restore(&mut ctx.symtab);
-                    }
-                    return Err(e);
-                }
+            let Some(v) = ev.lookup_var(&mut ctx, tmpvar_name_sym)? else {
+                break;
             };
             if v.read().origin() != VarOrigin::Automatic {
                 break;
             }
 
-            sv.push(ScopedGlobalVar::new(
-                &mut ctx.symtab,
-                tmpvar_name_sym,
-                EMPTY_AUTOMATIC_VAR.clone(),
-            )?);
+            ScopedGlobalVars::set(&mut ctx, tmpvar_name_sym, EMPTY_AUTOMATIC_VAR.clone());
         }
         i += 1;
     }
 
     ev.eval_depth -= 1;
 
-    let res = {
+    {
         let _frame = ev.enter(FrameType::Call, func_name_buf, ev.loc.unwrap_or_default());
         if let Some(func) = func {
-            func.read().eval(ctx, ev, out)
-        } else {
-            Ok(())
+            func.read().eval(&mut ctx, ev, out)?;
         }
-    };
-
-    for s in sv.into_iter().rev() {
-        s.restore(&mut ctx.symtab);
     }
-
-    res?;
 
     ev.eval_depth += 1;
 
@@ -1062,19 +1040,13 @@ fn foreach_func(
     ev.eval_depth -= 1;
     let mut ww = WordWriter::new(out);
     let v = Variable::new_simple(VarOrigin::Automatic, None, None);
-    let sv = ScopedGlobalVar::new(&mut ctx.symtab, varname, v.clone())?;
-    let mut res = Ok(());
+    let mut ctx = ctx.scoped_global_var(varname, v.clone());
     for tok in word_scanner(&list) {
         let tok = list.slice_ref(tok);
         v.write().set_simple_string(tok);
         ww.maybe_add_space();
-        if let Err(e) = args[2].eval(ctx, ev, ww.out) {
-            res = Err(e);
-            break;
-        }
+        args[2].eval(&mut ctx, ev, ww.out)?;
     }
-    sv.restore(&mut ctx.symtab);
-    res?;
     ev.eval_depth += 1;
     Ok(())
 }
@@ -1589,19 +1561,13 @@ fn foreach_sep_func(
     ev.eval_depth -= 1;
     let mut ww = WordWriter::new(out);
     let v = Variable::new_simple(VarOrigin::Automatic, None, None);
-    let sv = ScopedGlobalVar::new(&mut ctx.symtab, varname, v.clone())?;
-    let mut res = Ok(());
+    let mut ctx = ctx.scoped_global_var(varname, v.clone());
     for tok in word_scanner(&list) {
         let tok = list.slice_ref(tok);
         v.write().set_simple_string(tok);
         ww.maybe_add_separator(&separator);
-        if let Err(e) = args[3].eval(ctx, ev, ww.out) {
-            res = Err(e);
-            break;
-        }
+        args[3].eval(&mut ctx, ev, ww.out)?;
     }
-    sv.restore(&mut ctx.symtab);
-    res?;
     ev.eval_depth += 1;
     Ok(())
 }
