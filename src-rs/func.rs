@@ -1715,110 +1715,89 @@ const fn func(name: &'static [u8], f: MakeFuncImpl, arity: i16) -> FuncInfo {
         trim_right_space_1st: false,
     }
 }
-pub(crate) const FUNC_INFO: &[FuncInfo] = &[
-    func(b"patsubst", patsubst_func, 3),
-    func(b"strip", strip_func, 1),
-    func(b"subst", subst_func, 3),
-    func(b"findstring", findstring_func, 2),
-    func(b"filter", filter_func, 2),
-    func(b"filter-out", filter_out_func, 2),
-    func(b"sort", sort_func, 1),
-    func(b"word", word_func, 2),
-    func(b"wordlist", wordlist_func, 3),
-    func(b"words", words_func, 1),
-    func(b"firstword", firstword_func, 1),
-    func(b"lastword", lastword_func, 1),
-    func(b"join", join_func, 2),
-    func(b"wildcard", wildcard_func, 1),
-    func(b"dir", dir_func, 1),
-    func(b"notdir", notdir_func, 1),
-    func(b"suffix", suffix_func, 1),
-    func(b"basename", basename_func, 1),
-    func(b"addsuffix", addsuffix_func, 2),
-    func(b"addprefix", addprefix_func, 2),
-    func(b"realpath", realpath_func, 1),
-    func(b"abspath", abspath_func, 1),
-    FuncInfo {
-        name: b"if",
-        func: if_func,
-        arity: 3,
-        min_arity: 2,
-        trim_space: false,
-        trim_right_space_1st: true,
-    },
-    FuncInfo {
-        name: b"and",
-        func: and_func,
-        arity: 0,
-        min_arity: 0,
-        trim_space: true,
-        trim_right_space_1st: false,
-    },
-    FuncInfo {
-        name: b"or",
-        func: or_func,
-        arity: 0,
-        min_arity: 0,
-        trim_space: true,
-        trim_right_space_1st: false,
-    },
-    func(b"value", value_func, 1),
-    func(b"eval", eval_func, 1),
-    func(b"shell", shell_func, 1),
-    func(b"call", call_func, 0),
-    func(b"foreach", foreach_func, 3),
-    func(b"origin", origin_func, 1),
-    func(b"flavor", flavor_func, 1),
-    func(b"info", info_func, 1),
-    func(b"warning", warning_func, 1),
-    func(b"error", error_func, 1),
-    FuncInfo {
-        name: b"file",
-        func: file_func,
-        arity: 2,
-        min_arity: 1,
-        trim_space: false,
-        trim_right_space_1st: false,
-    },
-    /* Kati custom extension functions */
-    FuncInfo {
-        name: b"KATI_deprecated_var",
-        func: deprecated_var_func,
-        arity: 2,
-        min_arity: 1,
-        trim_space: false,
-        trim_right_space_1st: false,
-    },
-    FuncInfo {
-        name: b"KATI_obsolete_var",
-        func: obsolete_var_func,
-        arity: 2,
-        min_arity: 1,
-        trim_space: false,
-        trim_right_space_1st: false,
-    },
-    func(b"KATI_deprecate_export", deprecate_export_func, 1),
-    func(b"KATI_obsolete_export", obsolete_export_func, 1),
-    func(b"KATI_profile_makefile", profile_makefile_func, 0),
-    func(b"KATI_variable_location", variable_location_func, 1),
-    func(b"KATI_extra_file_deps", extra_file_deps_func, 0),
-    func(b"KATI_shell_no_rerun", shell_no_rerun_func, 1),
-    func(b"KATI_foreach_sep", foreach_sep_func, 4),
-    FuncInfo {
-        name: b"KATI_file_no_rerun",
-        func: file_no_rerun_func,
-        arity: 2,
-        min_arity: 1,
-        trim_space: false,
-        trim_right_space_1st: false,
-    },
-    FuncInfo {
-        name: b"KATI_visibility_prefix",
-        func: visibility_prefix_func,
-        arity: 2,
-        min_arity: 1,
-        trim_space: false,
-        trim_right_space_1st: false,
-    },
-    func(b"KATI_debug_var", debug_func, 1),
-];
+
+macro_rules! func_lookup {
+    (@entry $name:literal, $func:ident, $arity:expr) => {
+        func($name, $func, $arity)
+    };
+    (@entry $name:literal, $func:ident, $arity:expr, $($field:ident: $val:expr),+) => {
+        FuncInfo {
+            name: $name,
+            func: $func,
+            arity: $arity,
+            $($field: $val,)+
+            ..func($name, $func, $arity)
+        }
+    };
+    (
+        $input:expr;
+        $(
+            $name:literal => $func:ident($arity:expr $(, $($field:ident: $val:expr),+ $(,)?)?)
+        ),* $(,)?
+    ) => {
+        match $input {
+            $(
+                $name => Some(const {
+                    &func_lookup!(@entry $name, $func, $arity $(, $($field: $val),+)?)
+                }),
+            )*
+            _ => None,
+        }
+    };
+}
+
+/// Looks up metadata for a built-in Make or Kati extension function by name.
+pub fn get_func_info(name: &[u8]) -> Option<&'static FuncInfo> {
+    func_lookup! {
+        name;
+        b"patsubst" => patsubst_func(3),
+        b"strip" => strip_func(1),
+        b"subst" => subst_func(3),
+        b"findstring" => findstring_func(2),
+        b"filter" => filter_func(2),
+        b"filter-out" => filter_out_func(2),
+        b"sort" => sort_func(1),
+        b"word" => word_func(2),
+        b"wordlist" => wordlist_func(3),
+        b"words" => words_func(1),
+        b"firstword" => firstword_func(1),
+        b"lastword" => lastword_func(1),
+        b"join" => join_func(2),
+        b"wildcard" => wildcard_func(1),
+        b"dir" => dir_func(1),
+        b"notdir" => notdir_func(1),
+        b"suffix" => suffix_func(1),
+        b"basename" => basename_func(1),
+        b"addsuffix" => addsuffix_func(2),
+        b"addprefix" => addprefix_func(2),
+        b"realpath" => realpath_func(1),
+        b"abspath" => abspath_func(1),
+        b"if" => if_func(3, min_arity: 2, trim_right_space_1st: true),
+        b"and" => and_func(0, trim_space: true),
+        b"or" => or_func(0, trim_space: true),
+        b"value" => value_func(1),
+        b"eval" => eval_func(1),
+        b"shell" => shell_func(1),
+        b"call" => call_func(0),
+        b"foreach" => foreach_func(3),
+        b"origin" => origin_func(1),
+        b"flavor" => flavor_func(1),
+        b"info" => info_func(1),
+        b"warning" => warning_func(1),
+        b"error" => error_func(1),
+        b"file" => file_func(2, min_arity: 1),
+        // Kati custom extension functions
+        b"KATI_deprecated_var" => deprecated_var_func(2, min_arity: 1),
+        b"KATI_obsolete_var" => obsolete_var_func(2, min_arity: 1),
+        b"KATI_deprecate_export" => deprecate_export_func(1),
+        b"KATI_obsolete_export" => obsolete_export_func(1),
+        b"KATI_profile_makefile" => profile_makefile_func(0),
+        b"KATI_variable_location" => variable_location_func(1),
+        b"KATI_extra_file_deps" => extra_file_deps_func(0),
+        b"KATI_shell_no_rerun" => shell_no_rerun_func(1),
+        b"KATI_foreach_sep" => foreach_sep_func(4),
+        b"KATI_file_no_rerun" => file_no_rerun_func(2, min_arity: 1),
+        b"KATI_visibility_prefix" => visibility_prefix_func(2, min_arity: 1),
+        b"KATI_debug_var" => debug_func(1),
+    }
+}
