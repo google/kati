@@ -14,12 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-use fxhash::{FxHashMap, FxHashSet};
+use fxhash::FxHashSet;
 
 use crate::{
     file_cache::MakefileCacheManager,
     fileutil::GlobCache,
-    func::{CommandResult, FUNC_INFO, FuncInfo},
+    func::CommandResult,
     symtab::{Symbol, Symtab},
 };
 
@@ -28,7 +28,6 @@ use crate::{
 // necessary for true rust global variables.
 pub struct Context {
     pub symtab: Symtab,
-    func_info_map: FxHashMap<&'static [u8], &'static FuncInfo>,
     pub glob_cache: GlobCache,
     pub command_results: Vec<CommandResult>,
     pub used_undefined_vars: FxHashSet<Symbol>,
@@ -49,7 +48,6 @@ impl Context {
     pub fn new() -> Self {
         Self {
             symtab: Symtab::new(),
-            func_info_map: FUNC_INFO.iter().map(|f| (f.name, f)).collect(),
             glob_cache: GlobCache::default(),
             command_results: Vec::new(),
             used_undefined_vars: FxHashSet::default(),
@@ -57,8 +55,5 @@ impl Context {
             makefile_cache: MakefileCacheManager::default(),
             shell_status: None,
         }
-    }
-    pub fn get_func_info(&self, name: &[u8]) -> Option<&'static FuncInfo> {
-        self.func_info_map.get(name).copied()
     }
 }
