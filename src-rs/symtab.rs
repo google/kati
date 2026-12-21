@@ -33,31 +33,13 @@ impl Symbol {
     }
 }
 
-pub struct ScopedGlobalVar {
-    sym: Symbol,
-    orig: Option<Var>,
-}
-
-impl ScopedGlobalVar {
-    pub fn new(symtab: &mut Symtab, sym: Symbol, var: Var) -> Result<Self> {
-        let orig = symtab.peek_global_var(sym);
-        let idx = sym.0.get();
-        if idx >= symtab.symbol_data.len() {
-            symtab.symbol_data.resize(idx + 1, None);
-        }
-        symtab.symbol_data[idx] = Some(var);
-        Ok(Self { sym, orig })
-    }
-
-    pub fn restore(self, symtab: &mut Symtab) {
-        let idx = self.sym.0.get();
-        symtab.symbol_data[idx] = self.orig;
-    }
-}
+/// Opaque undo-stack watermark for `context::ScopedGlobalVars`.
+pub(crate) struct ScopedVarMark(usize);
 
 pub struct Symtab {
     symbols: Vec<Bytes>,
     symbol_data: Vec<Option<Var>>,
+    scoped_var_stack: Vec<(Symbol, Option<Var>)>,
     symtab: FxHashMap<Bytes, Symbol>,
     pub shell_sym: Symbol,
     pub allow_rules_sym: Symbol,
@@ -81,6 +63,7 @@ impl Symtab {
         let mut symtab = Self {
             symbols: vec![Bytes::new()],
             symbol_data: vec![],
+            scoped_var_stack: vec![],
             symtab: FxHashMap::default(),
             shell_sym: Symbol(NonZeroUsize::new(1).unwrap()),
             allow_rules_sym: Symbol(NonZeroUsize::new(1).unwrap()),
@@ -247,6 +230,33 @@ impl Symtab {
 
     pub fn symbol_count(&self) -> usize {
         self.symbols.len()
+    }
+
+    // Internal undo-stack helpers for `context::ScopedGlobalVars`.
+    #[cfg(test)]
+    pub(crate) fn scoped_var_stack_len(&self) -> usize {
+        self.scoped_var_stack.len()
+    }
+
+    pub(crate) fn mark_scoped_vars(&self) -> ScopedVarMark {
+        ScopedVarMark(self.scoped_var_stack.len())
+    }
+
+    pub(crate) fn push_scoped_var(&mut self, sym: Symbol, var: Var) {
+        let idx = sym.0.get();
+        if idx >= self.symbol_data.len() {
+            self.symbol_data.resize(idx + 1, None);
+        }
+        let orig = self.symbol_data[idx].replace(var);
+        self.scoped_var_stack.push((sym, orig));
+    }
+
+    pub(crate) fn pop_scoped_vars(&mut self, mark: &ScopedVarMark) {
+        debug_assert!(self.scoped_var_stack.len() >= mark.0);
+        while self.scoped_var_stack.len() > mark.0 {
+            let (sym, orig) = self.scoped_var_stack.pop().unwrap();
+            self.symbol_data[sym.0.get()] = orig;
+        }
     }
 }
 
