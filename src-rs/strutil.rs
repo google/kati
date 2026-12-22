@@ -20,6 +20,9 @@ use memchr::{memchr, memchr2, memmem, memrchr};
 use smallvec::SmallVec;
 use std::{borrow::Cow, env::current_dir, os::unix::ffi::OsStrExt};
 
+pub mod skip_until_simd;
+pub mod word_scanner_simd;
+
 #[inline]
 pub fn is_space(c: char) -> bool {
     ('\t'..='\r').contains(&c) || c == ' '
@@ -33,9 +36,7 @@ pub fn is_space_byte(c: &u8) -> bool {
 
 #[inline]
 pub fn skip_until(s: &[u8], pattern: &[u8]) -> usize {
-    s.iter()
-        .position(|c| pattern.contains(c))
-        .unwrap_or(s.len())
+    skip_until_simd::skip_until(s, pattern)
 }
 
 #[inline]
@@ -44,8 +45,8 @@ pub fn skip_until2(s: &[u8], needle1: u8, needle2: u8) -> usize {
 }
 
 #[inline]
-pub fn word_scanner(s: &[u8]) -> impl Iterator<Item = &[u8]> {
-    s.split(is_space_byte).filter(|s| !s.is_empty())
+pub fn word_scanner(s: &[u8]) -> word_scanner_simd::WordScanner<'_> {
+    word_scanner_simd::word_scanner(s)
 }
 
 pub struct WordWriter<'a> {
