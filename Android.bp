@@ -28,6 +28,9 @@ rust_defaults {
         "libparking_lot",
         "libsmallvec",
     ],
+    lto: {
+        thin: true,
+    },
 }
 
 rust_library_host {
