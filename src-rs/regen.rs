@@ -20,7 +20,10 @@ use crate::{
     fileutil::{glob, run_command},
     flags::FLAGS,
     func::CommandOp,
-    io::{dump_systemtime, load_int, load_string, load_systemtime, load_usize, load_vec_string},
+    io::{
+        dump_systemtime, load_int, load_string, load_string_into, load_systemtime, load_usize,
+        load_vec_string,
+    },
     ninja::{get_ninja_filename, get_ninja_shell_script_filename, get_ninja_stamp_filename},
     strutil::format_for_command_substitution,
 };
@@ -154,9 +157,11 @@ impl StampChecker {
             println!("Generated time: {:?}", self.gen_time);
         }
 
+        let mut s = OsString::new();
+
         let num_files = load!(load_usize(fp));
         for _ in 0..num_files {
-            let s = load!(load_string(fp));
+            load!(load_string_into(fp, &mut s));
             let recorded_ts = load!(load_systemtime(fp));
             let ts = std::fs::metadata(&s).and_then(|m| m.modified());
             if ts
@@ -186,8 +191,9 @@ impl StampChecker {
             }
         }
 
-        let undefineds = load!(load_vec_string(fp));
-        for s in undefineds {
+        let num_undefineds = load!(load_usize(fp));
+        for _ in 0..num_undefineds {
+            load!(load_string_into(fp, &mut s));
             if let Ok(v) = std::env::var(&s) {
                 if FLAGS.dump_kati_stamp {
                     println!("env {s:?}: dirty (unset => {v:?})");
@@ -204,10 +210,11 @@ impl StampChecker {
         }
 
         let num_envs = load!(load_usize(fp));
+        let mut s2 = OsString::new();
         for _ in 0..num_envs {
-            let s = load!(load_string(fp));
+            load!(load_string_into(fp, &mut s));
             let val = std::env::var_os(&s).unwrap_or_default();
-            let s2 = load!(load_string(fp));
+            load!(load_string_into(fp, &mut s2));
             if val != s2 {
                 if FLAGS.dump_kati_stamp {
                     println!("env {s:?}: dirty ({s2:?} => {val:?})")
@@ -226,6 +233,7 @@ impl StampChecker {
         }
 
         let num_globs = load!(load_usize(fp));
+        self.globs.reserve(num_globs);
         for _ in 0..num_globs {
             let pat = load!(load_string(fp));
             let result = load!(load_vec_string(fp));
@@ -239,6 +247,7 @@ impl StampChecker {
         }
 
         let num_crs = load!(load_usize(fp));
+        self.commands.reserve(num_crs);
         for _ in 0..num_crs {
             let op = load!(load_int(fp).and_then(CommandOp::from_int));
             let shell = load!(load_string(fp));
@@ -257,7 +266,7 @@ impl StampChecker {
             };
 
             // Ignore debug info
-            load!(load_string(fp));
+            load!(load_string_into(fp, &mut s));
             load!(load_int(fp));
 
             if op == CommandOp::Find {
@@ -268,7 +277,7 @@ impl StampChecker {
             self.commands.push(sr);
         }
 
-        let s = load!(load_string(fp));
+        load!(load_string_into(fp, &mut s));
         if orig_args != s {
             eprintln!("arguments changed, regenerating...");
             return true;
