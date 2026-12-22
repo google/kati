@@ -50,10 +50,18 @@ pub fn dump_string(out: &mut impl Write, s: &[u8]) -> Result<()> {
 }
 
 pub fn load_string(f: &mut impl std::io::Read) -> Option<OsString> {
+    let mut s = OsString::new();
+    load_string_into(f, &mut s)?;
+    Some(s)
+}
+
+pub fn load_string_into(f: &mut impl std::io::Read, s: &mut OsString) -> Option<()> {
     let len = load_usize(f)?;
-    let mut v = vec![0; len];
-    f.read_exact(&mut v[..]).ok()?;
-    Some(OsString::from_vec(v))
+    let mut v = std::mem::take(s).into_vec();
+    v.resize(len, 0);
+    let res = f.read_exact(&mut v[..]).ok();
+    *s = OsString::from_vec(v);
+    res
 }
 
 pub fn dump_vec_string<T: AsRef<[u8]>>(out: &mut impl Write, v: &[T]) -> Result<()> {
